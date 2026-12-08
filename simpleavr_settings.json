@@ -1,0 +1,106 @@
+{
+ "toolchain": "C:\\Program Files (x86)\\Atmel\\Studio\\7.0\\toolchain\\avr8\\avr8-gnu-toolchain\\bin",
+ "atprogram": "C:\\Program Files (x86)\\Atmel\\Studio\\7.0\\atbackend\\atprogram.exe",
+ "programmer": "",
+ "serial": "",
+ "interface": "",
+ "isp_khz": 0,
+ "ftdi_serial": "",
+ "target": "dragon",
+ "remote_host": "localhost",
+ "remote_port": 4242,
+ "remote_load": true,
+ "stop_at_main": true,
+ "editor": "code -g {file}:{line}",
+ "recent": [
+  "D:\\Dokumente\\Elektronik\\Projekte\\SimpleAVR_Examples\\NanoTimerUart\\NanoTimerUart.cproj",
+  "D:\\Dokumente\\Elektronik\\Projekte\\Clock\\Software\\Clock\\Clock.cproj"
+ ],
+ "last_project": "D:\\Dokumente\\Elektronik\\Projekte\\SimpleAVR_Examples\\NanoTimerUart\\NanoTimerUart.cproj",
+ "geometry": "01d9d0cb00030000fffffffffffffff80000078000000410000000c60000003c000006a1000003f10000000002000000078000000000000000170000077f0000040f",
+ "state": "",
+ "projects": {
+  "d:\\dokumente\\elektronik\\projekte\\clock\\software\\clock\\clock.cproj": {
+   "config": "Debug",
+   "breakpoints": [],
+   "watches": [],
+   "open_files": []
+  },
+  "d:\\dokumente\\elektronik\\projekte\\simpleavr_examples\\nanotimeruart\\nanotimeruart.cproj": {
+   "config": "Debug",
+   "breakpoints": [],
+   "watches": [],
+   "open_files": [
+    "D:\\Dokumente\\Elektronik\\Projekte\\SimpleAVR_Examples\\NanoTimerUart\\main.c"
+   ],
+   "built_with": {
+    "Debug": "C:\\Program Files (x86)\\Atmel\\Studio\\7.0\\toolchain\\avr8\\avr8-gnu-toolchain\\bin"
+   },
+   "boot": {
+    "kind": "bootloader",
+    "port": "COM15",
+    "protocol": "stk500v1",
+    "baud": 57600,
+    "offset": 0,
+    "board": "Arduino Nano (old bootloader)"
+   }
+  }
+ },
+ "sim_adc": [
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ "code_model": "clangd",
+ "clangd": "",
+ "font_size": 10,
+ "terminal_eol": "\n",
+ "new_device": "",
+ "new_f_cpu": 8000000,
+ "new_tool": "avrdragon",
+ "new_folder": "",
+ "live_view": true,
+ "live_sample_ms": 100,
+ "live_io": false,
+ "sim_ds1307": true,
+ "sim_rtc_halted": false,
+ "serial_terminal": {
+  "port": "COM15",
+  "baud": 115200,
+  "format": "8N1",
+  "dtr": true,
+  "rts": true,
+  "mode": "text",
+  "stamps": true,
+  "echo": true,
+  "eol": "\n",
+  "hex_in": false,
+  "history": [],
+  "geometry": [
+   524,
+   165,
+   860,
+   520
+  ]
+ },
+ "dock_state": "000000ff00000002fd00000003000000000000010400000263fc0200000001fb0000002a0064006f0063006b005f00500072006f006a006500630074005f006500780070006c006f0072006500720100000044000002630000008400ffffff000000010000014a00000263fc0200000003fb0000001c0064006f0063006b005f005600610072006900610062006c006500730100000044000000920000008200fffffffb0000001c0064006f0063006b005f00520065006700690073007400650072007301000000dc000000630000005800fffffffc00000145000001620000013a0100001dfa000000000200000002fb0000001e0064006f0063006b005f00430061006c006c005f0073007400610063006b0100000000ffffffff0000005400fffffffb0000001c0064006f0063006b005f00530069006d0075006c00610074006f00720100000000ffffffff0000011c00ffffff000000030000078000000136fc0100000001fc00000000000007800000019d00fffffffa000000000100000002fb000000160064006f0063006b005f004f007500740070007500740100000000ffffffff0000019d00fffffffb000000140064006f0063006b005f00530063006f007000650100000000ffffffff0000000000000000000005260000026300000004000000040000000800000008fc000000010000000200000001000000180074006f006f006c006200610072005f006d00610069006e0100000000ffffffff0000000000000000",
+ "ftdi_scope": {
+  "mode": "mix",
+  "rate_scope": 100000,
+  "range": "37",
+  "trig_mode": "normal",
+  "trig_rising": true,
+  "trig_level": 2.5,
+  "rate_la": 1000000,
+  "rate_mix": 100000,
+  "decode": {
+   "proto": "off"
+  }
+ },
+ "scope_geometry": "01d9d0cb00030000000001660000008100000653000003c4000001660000008100000653000003c400000000000000000780000001660000008100000653000003c4"
+}

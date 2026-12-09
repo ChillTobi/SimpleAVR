@@ -1,5 +1,5 @@
-"""The code generator's window for the ATSAMD21G18A on the Arduino MKR WiFi 1010: the
-board with its header pins (a click gives a pin its function), pages with the settings of
+"""The code generator's window for the ATSAMD21G18A on the Arduino MKR WiFi 1010 and the
+Arduino Zero: the board with its header pins (a click gives a pin its function), pages with the settings of
 the peripherals (clocks, Serial1, SPI, I2C, TCC / TC timers, ADC, DAC), a preview of the
 code and Generate. The drawing, the pages and Generate are those of the AVR window
 (simpleavr_codegen_ui), driven by simpleavr_codegen_samd."""
@@ -58,7 +58,10 @@ class SamdCodeGenWindow(CodeGenWindow):
             return
         self.save_config()
         self.path = sg.config_path(prj.path)
+        board = (self.main._pstate().get("boot") or {}).get("board", "")
         target = (sg.targets_for(prj.device) or [("mkrwifi1010", "")])[0][0]
+        if "Zero" in board:
+            target = "zero"
         fresh = not os.path.exists(self.path)
         self.cfg = sg.default_config(target) if fresh else sg.load_config(self.path, target)
         self.sel = None
@@ -81,7 +84,9 @@ class SamdCodeGenWindow(CodeGenWindow):
     def _target_changed(self, _i):
         t = self.target.currentData()
         if t and t != self.cfg["target"]:
-            self.cfg["target"] = t
+            self.cfg = sg.retarget(self.cfg, t)
+            if self.sel not in sg.target_pins(t):
+                self.sel = None
             self.refresh()
 
     # ── pins ──
@@ -248,7 +253,7 @@ class SamdCodeGenWindow(CodeGenWindow):
         elif f == "extint":
             notes.append(f"gpio.c: EIC_Handler() runs the user code extint_{nm}; "
                          f"gpio_extint_enable({ext}, 0 / 1).")
-            others = [p for p in sg.IO_PINS if p != pin and sg.PINS[p][0] == ext]
+            others = [p for p in sg.target_pins(tg) if p != pin and sg.PINS[p][0] == ext]
             if others:
                 notes.append(f"EXTINT{ext} is also at {', '.join(others)}: one pin at a time.")
         elif f == "ain":
@@ -293,12 +298,19 @@ class SamdCodeGenWindow(CodeGenWindow):
         return p
 
     def _page_uart(self):
-        p = Page(self, "UART (Serial1)", "uart.c / uart.h on SERCOM5: RX at D13 (PB23), TX at "
-                 "D14 (PB22). The board's USB serial is the native USB of the chip (not "
-                 "generated here).")
+        def intro(c):
+            tg = c["target"]
+            return (f"uart.c / uart.h on SERCOM{sg.sercom(tg, 'uart')[0]}: "
+                    f"{sg.sercom_pins_text(tg, 'uart')}. " +
+                    ("The Zero's USB serial ports are the EDBG (programming port, SERCOM5) "
+                     "and the native USB" if tg == "zero" else
+                     "The board's USB serial is the native USB of the chip") +
+                    " (not generated here).")
+        p = Page(self, "UART (Serial1)", intro)
         d = lambda c: c["uart"]                         # noqa: E731
         g, s = self._use("uart")
-        p.check("Use the UART (takes D13 and D14)", d, None, get=g, put=s)
+        p.check(lambda c: f"Use the UART (takes {sg.sercom_heads(c['target'], 'uart')})", d,
+                None, get=g, put=s)
         on = lambda c: sg.used(c, "uart")               # noqa: E731
         rx = lambda c: on(c) and "uart_rx" in sg.funcs_of(c, "uart")   # noqa: E731
         tx = lambda c: on(c) and "uart_tx" in sg.funcs_of(c, "uart")   # noqa: E731
@@ -325,11 +337,16 @@ class SamdCodeGenWindow(CodeGenWindow):
         return p
 
     def _page_spi(self):
-        p = Page(self, "SPI", "spi.c / spi.h: master on SERCOM1, MOSI D8 (PA16), SCK D9 (PA17), "
-                 "MISO D10 (PA19). Chip selects: GPIO outputs with a name.")
+        p = Page(self, "SPI", lambda c: (
+            f"spi.c / spi.h: master on SERCOM{sg.sercom(c['target'], 'spi')[0]}, "
+            f"{sg.sercom_pins_text(c['target'], 'spi')}. " +
+            ("On the Zero these are the ICSP pins (D11..D13 are no SPI). "
+             if c["target"] == "zero" else "") +
+            "Chip selects: GPIO outputs with a name."))
         d = lambda c: c["spi"]                          # noqa: E731
         g, s = self._use("spi")
-        p.check("Use the SPI (takes D8, D9, D10)", d, None, get=g, put=s)
+        p.check(lambda c: f"Use the SPI (takes {sg.sercom_heads(c['target'], 'spi')})", d,
+                None, get=g, put=s)
         on = lambda c: sg.used(c, "spi")                # noqa: E731
         p.combo("Mode", d, "mode", [(0, "0 (CPOL 0, CPHA 0)"), (1, "1 (CPOL 0, CPHA 1)"),
                                     (2, "2 (CPOL 1, CPHA 0)"), (3, "3 (CPOL 1, CPHA 1)")], en=on)
@@ -343,12 +360,16 @@ class SamdCodeGenWindow(CodeGenWindow):
         return p
 
     def _page_i2c(self):
-        p = Page(self, "I2C", "i2c.c / i2c.h: master on SERCOM0, SDA D11 (PA08), SCL D12 "
-                 "(PA09). On the MKR WiFi 1010 the battery charger (BQ24195L, 0x6B) and the "
-                 "crypto chip (ECCX08, 0x60) are on this bus, with pull-ups.")
+        p = Page(self, "I2C", lambda c: (
+            f"i2c.c / i2c.h: master on SERCOM{sg.sercom(c['target'], 'i2c')[0]}, "
+            f"{sg.sercom_pins_text(c['target'], 'i2c')}. " +
+            ("On the MKR WiFi 1010 the battery charger (BQ24195L, 0x6B) and the crypto chip "
+             "(ECCX08, 0x60) are on this bus, with pull-ups." if c["target"] == "mkrwifi1010"
+             else "")))
         d = lambda c: c["i2c"]                          # noqa: E731
         g, s = self._use("i2c")
-        p.check("Use the I2C (takes D11 and D12)", d, None, get=g, put=s)
+        p.check(lambda c: f"Use the I2C (takes {sg.sercom_heads(c['target'], 'i2c')})", d,
+                None, get=g, put=s)
         on = lambda c: sg.used(c, "i2c")                # noqa: E731
         p.edit_combo("SCL frequency", d, "freq", (10000, 50000, 100000, 400000, 1000000), "",
                      en=on)
@@ -443,8 +464,11 @@ class SamdCodeGenWindow(CodeGenWindow):
         return self._timer_page("tc5")
 
     def _page_adc(self):
-        p = Page(self, "ADC", "adc.c / adc.h: give pins the function 'ADC input' (A0..A6; D2, "
-                 "D3, D11, D12 have one too). adc_read(ADC_CH_x), adc_read_mv(ADC_CH_x).")
+        p = Page(self, "ADC", lambda c: (
+            "adc.c / adc.h: give pins the function 'ADC input' (" + ", ".join(
+                sg.board_name(c["target"], p_, p_) for p_, fs in
+                sg.pin_funcs(c["target"]).items() if "ain" in fs) +
+            "). adc_read(ADC_CH_x), adc_read_mv(ADC_CH_x)."))
         d = lambda c: c["adc"]                          # noqa: E731
         on = lambda c: sg.used(c, "adc")                # noqa: E731
         p.combo("Reference", d, "ref", [(k, t) for k, t, _, _ in sg.ADC_REFS])

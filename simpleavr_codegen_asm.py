@@ -525,7 +525,7 @@ class _AsmGen(cg._Gen):
                                       "instruction is skipped) */", ""] + macros,
                      ["void gpio_init(void);"])
         s = source("gpio.S", what, ['"gpio.h"'])
-        s += ["", "/*", " * Pin  " + ("Nano" if self.tg == "nano" else "Board    " if self.u4
+        s += ["", "/*", " * Pin  " + ("Nano" if self.tg == "nano" else "Uno " if self.tg == "uno" else "Board    " if self.u4
                                       else "No. ") +
               " Name           Function"] + table + [" */"]
         s += fn("gpio_init") + init + ub("init") + [I("ret")] + irq

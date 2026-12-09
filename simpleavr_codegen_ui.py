@@ -1,6 +1,6 @@
-"""The code generator's window: a top view of the ATmega328P (DIP-28, TQFP-32), the
-Arduino Nano or the ATmega328PB (TQFP-32) whose pins get their function from a small
-drop-down menu, pages with the settings of the peripherals, a preview of the code and
+"""The code generator's window: a top view of the chip (DIP, TQFP) or the Arduino board
+(the Nano and MKR with their side headers; the Uno, Leonardo and Zero in the Uno form)
+whose pins get their function from a small drop-down menu, pages with the settings of the peripherals, a preview of the code and
 Generate."""
 
 import os
@@ -85,7 +85,9 @@ class PinView(QWidget):
     def _layout(self):
         self.items = []
         tg = self.cfg["target"]
-        if self.cg.is_board(tg):
+        if self.uno_form():
+            self._uno_board()
+        elif self.cg.is_board(tg):
             self._board()
         elif self.is_dip():
             self._dip(self.cg.package(tg))
@@ -97,6 +99,8 @@ class PinView(QWidget):
         for it in self.items:
             r = r.united(it["box"]).united(it["pad"])
         self.world = r.united(self.body).adjusted(-12, -12, 12, 12)
+        if self.uno_form():                     # the USB and DC jacks stick out
+            self.world.adjust(-24, 0, 0, 0)
 
     def _add(self, pin, num, side, pad, box, head=""):
         self.items.append(dict(pin=pin, num=num, side=side, pad=pad, box=box, head=head))
@@ -159,6 +163,43 @@ class PinView(QWidget):
             box = QRectF(w + GAP, cy - BH / 2, BW, BH)
             self._add(pin, len(right) - i, "r", pad, box, lab)
 
+    def uno_form(self):
+        """A board in the Uno form (headers at the top and bottom edge)."""
+        return self.cfg["target"] in getattr(self.cg, "UNO_FORM", {})
+
+    def _uno_board(self):
+        """A board in the Uno form, USB and power jack at the left: the digital header at
+        the top, power and analog at the bottom, ICSP / LEDs at the right edge (2.54 mm =
+        one pitch P; the board is 68.6 x 53.3 mm)."""
+        tg = self.cfg["target"]
+        _, top, bottom = self.cg.BOARDS[tg][:3]
+        edge = self.cg.UNO_FORM[tg]
+        w, h = 27 * P, 21 * P
+        self.body = QRectF(0, 0, w, h)
+        n = 0
+        for row, x0, gap, y, side in ((top, 7.5 * P, 1.6 * P, 24, "t"),
+                                      (bottom, 9.5 * P, 0, h - 24, "b")):
+            x = x0
+            for e in row:
+                if e is None:
+                    x += gap
+                    continue
+                lab, pin = e
+                n += 1
+                pad = QRectF(x - 9, y - 9, 18, 18)
+                if side == "t":
+                    box = QRectF(x - BH / 2, -GAP - BW, BH, BW)
+                else:
+                    box = QRectF(x - BH / 2, h + GAP, BH, BW)
+                self._add(pin, n, side, pad, box, lab)
+                x += P
+        for i, (lab, pin) in enumerate(edge):
+            n += 1
+            cy = h / 2 - (len(edge) - 1) * P / 2 + i * P
+            pad = QRectF(w - 24 - 9, cy - 9, 18, 18)
+            box = QRectF(w + GAP, cy - BH / 2, BW, BH)
+            self._add(pin, n, "r", pad, box, lab)
+
     # ── state of a pin ──
     def kind(self, pin):
         if pin in self.cg.POWER_KIND:
@@ -200,7 +241,9 @@ class PinView(QWidget):
         f = QFont(self.font())
         f.setPixelSize(11)
         p.setFont(f)
-        if self.cg.is_board(tg):
+        if self.uno_form():
+            self._paint_uno(p)
+        elif self.cg.is_board(tg):
             self._paint_board(p)
         else:
             self._paint_chip(p, tg)
@@ -318,6 +361,82 @@ class PinView(QWidget):
             else:
                 p.drawText(QRectF(b.right() - 94, cy - 8, 60, 16), Qt.AlignRight | Qt.AlignVCenter,
                            it["head"])
+
+    def _paint_uno(self, p):
+        b = self.body
+        tg = self.cfg["target"]
+        p.setPen(QPen(QColor("#0d3b66"), 2))
+        p.setBrush(QColor("#16707a") if tg == "leonardo" else QColor("#1b5e9a"))
+        p.drawRoundedRect(b, 8, 8)
+        f = QFont(p.font())
+        f.setPixelSize(12)
+        p.setFont(f)
+        p.setPen(QPen(QColor("#6d747d"), 1.5))
+        native = tg != "uno" and self.cg.device_name(self.cfg) != "ATmega328P"
+        # the USB jack (a micro USB on the Leonardo / Zero, the Uno's USB-B) and the DC jack
+        usb = QRectF(-12, 2.2 * P, 2.0 * P, 1.2 * P) if native else \
+            QRectF(-22, 1.2 * P, 3.6 * P, 3.4 * P)
+        jack = QRectF(-22, b.bottom() - 6.8 * P, 4.0 * P, 2.6 * P)
+        for r, t in ((usb, "USB"), (jack, "DC")):
+            p.setPen(QPen(QColor("#6d747d"), 1.5))
+            p.setBrush(QColor("#b8bec6") if t == "USB" else QColor("#2b2f36"))
+            p.drawRoundedRect(r, 3, 3)
+            p.setPen(QColor("#2b2f36") if t == "USB" else QColor("#a9b0b9"))
+            p.drawText(r, Qt.AlignCenter, t)
+        # the chip: the Uno's DIP-28 lengthwise, else a QFP turned by 45 degrees
+        p.setPen(QPen(QColor("#5b6470"), 1.5))
+        p.setBrush(QColor("#2b2f36"))
+        if tg == "uno":
+            chip = QRectF(b.right() - 19.5 * P, b.bottom() - 6.2 * P, 14 * P, 3.0 * P)
+            p.drawRect(chip)
+            p.drawArc(QRectF(chip.left() - 14, chip.center().y() - 14, 28, 28),
+                      -90 * 16, 180 * 16)
+        else:
+            c = QPointF(b.right() - 8 * P, b.center().y())
+            p.save()
+            p.translate(c)
+            p.rotate(45)
+            p.drawRect(QRectF(-1.4 * P, -1.4 * P, 2.8 * P, 2.8 * P))
+            p.restore()
+            chip = QRectF(c.x() - 3 * P, c.y() - 10, 6 * P, 20)
+        f.setPixelSize(11)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor("#a9b0b9"))
+        p.drawText(chip, Qt.AlignCenter, self.cg.device_name(self.cfg))
+        f.setPixelSize(20)
+        p.setFont(f)
+        p.setPen(QColor("#d6e6f5"))
+        p.drawText(QRectF(4 * P, b.center().y() - 2.2 * P, 12 * P, 34), Qt.AlignCenter,
+                   "Arduino " + self.cg.BOARDS[tg][0])
+        # pads and header labels (along the pins, towards the middle of the board)
+        f.setPixelSize(11)
+        f.setBold(False)
+        p.setFont(f)
+        for it in self.items:
+            col = self.cg.KIND_COLORS[self.kind(it["pin"])]
+            sel = it["pin"] == self.sel and self.clickable(it["pin"])
+            pad = it["pad"]
+            p.setPen(QPen(QColor("#1ec8ff" if sel else "#d9b44a"), 3 if sel else 2))
+            p.setBrush(QColor(col))
+            if it["side"] == "r":
+                p.drawEllipse(pad)
+            else:
+                p.drawRect(pad)
+            p.setPen(QColor("#ffffff"))
+            c = pad.center()
+            if it["side"] == "r":
+                p.drawText(QRectF(c.x() - 80, c.y() - 8, 64, 16),
+                           Qt.AlignRight | Qt.AlignVCenter, it["head"])
+                continue
+            p.save()
+            p.translate(c)
+            p.rotate(-90)
+            if it["side"] == "t":
+                p.drawText(QRectF(-80, -8, 64, 16), Qt.AlignRight | Qt.AlignVCenter, it["head"])
+            else:
+                p.drawText(QRectF(16, -8, 64, 16), Qt.AlignLeft | Qt.AlignVCenter, it["head"])
+            p.restore()
 
     def _paint_box(self, p, it):
         pin = it["pin"]
@@ -845,7 +964,7 @@ class CodeGenWindow(QWidget):
         board = (self.main._pstate().get("boot") or {}).get("board", "")
         device = prj.device.lower()
         if device == "atmega328p":
-            target = "nano" if "Nano" in board else "dip28"
+            target = "nano" if "Nano" in board else "uno" if "Uno" in board else "dip28"
         else:
             target = (self.cg.targets_for(device) or [("dip28", "")])[0][0]
         fresh = not os.path.exists(self.path)
@@ -970,7 +1089,7 @@ class CodeGenWindow(QWidget):
             return
         self.cfg["target"] = t
         pins = self.cfg["pins"]
-        if t == "nano":
+        if t in self.cg.XTAL_BOARDS:
             pins["PB6"]["func"], pins["PB7"]["func"] = "xtal1", "xtal2"
             self.cfg["timer2"]["async"] = False
         if self.sel and self.sel not in self.cg.target_pins(t):
@@ -1291,7 +1410,7 @@ class CodeGenWindow(QWidget):
                                     f"{', '.join(sorted(ch))}")
         p.section("Clock")
         p.combo("Clock source", d, "clock", self.cg.clock_sources, put=put_clock,
-                en=lambda c: c["target"] != "nano",
+                en=lambda c: c["target"] not in self.cg.XTAL_BOARDS,
                 tip="ATmega328P: low power crystal up to 16 MHz, full swing up to 20 MHz; "
                     "ATmega328PB and the ATtinies: one crystal oscillator up to 20 MHz. A "
                     "crystal takes XTAL1 / XTAL2, an external clock XTAL1. ATtiny25/45/85: "
@@ -1431,7 +1550,8 @@ class CodeGenWindow(QWidget):
             usart = "USART" if self.cg.is_tiny(c) else f"USART{k}"
             t = (f"{per}.c / {per}.h ({usart}): RXD at {fp(pre + '_rx')}, TXD at "
                  f"{fp(pre + '_tx')}" +
-                 (" (on the Nano also the USB serial)" if c["target"] == "nano" else
+                 (f" (on the {self.cg.BOARDS[c['target']][0]} also the USB serial)"
+                  if c["target"] in self.cg.XTAL_BOARDS else
                   " (Leonardo D0, D1: Serial1; the USB serial is on the USB page)"
                   if c["target"] == "leonardo" else ""))
             if self.cg.has_func(c, xck):
@@ -1551,7 +1671,10 @@ class CodeGenWindow(QWidget):
                         "needed. The USI does SPI or I2C, not both.")
             return f"{per}.c / {per}.h: SDA {sda}, SCL {scl}" + \
                 (" (Nano A4, A5)." if c["target"] == "nano" else
-                 " (Leonardo D2, D3)." if c["target"] == "leonardo" else ".")
+                 " (Uno A4, A5 and SDA, SCL at the digital header)." if c["target"] == "uno"
+                 else
+                 " (Leonardo D2, D3 and SDA, SCL at the digital header)."
+                 if c["target"] == "leonardo" else ".")
         p = Page(self, lambda c: "I2C (USI)" if self.cg.is_tiny(c) else f"{nm} (TWI{k})", intro)
         d = lambda c: c[per]
         g, s = self._use(per)
@@ -1645,7 +1768,7 @@ class CodeGenWindow(QWidget):
         if n == 2:
             p.combo("Clock source", d, "async", [(False, "System clock"),
                                                  (True, "32.768 kHz crystal (TOSC)")],
-                    en=lambda c: on(c) and c["target"] != "nano")
+                    en=lambda c: on(c) and c["target"] not in self.cg.XTAL_BOARDS)
         if n == 1:
             p.combo("Clock source", d, "pll", [(False, "System clock"),
                                                (True, "PLL, 64 MHz (PCK)")],
@@ -1856,7 +1979,7 @@ class CodeGenWindow(QWidget):
             out = [("ain1", f"AIN1 ({self.cg.func_pin(c, 'ain1')})")]
             if not self.cg.has_adc(c):
                 return out
-            n = 4 if self.cg.family(c) == "x5" else 6 if c["target"] == "dip28" else 8
+            n = 4 if self.cg.family(c) == "x5" else 6 if c["target"] in ("dip28", "uno") else 8
             return out + [(f"adc{i}", f"ADC{i} (multiplexer)") for i in range(n)]
         p.combo("(-) input", d, "neg", negs, en=on)
         p.combo("Interrupt", d, "irq", [("off", "Off"), ("toggle", "Output toggles"),

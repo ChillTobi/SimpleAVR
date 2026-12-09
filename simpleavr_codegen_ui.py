@@ -72,13 +72,28 @@ class PinView(QWidget):
         self.hover = None
         self.items = []
         self.xf = QTransform()
+        self.zoom = 1.0                         # mouse wheel; 1 = the whole drawing
+        self.pan = QPointF(0, 0)                # in pixels, right button held while zoomed
+        self.drag = None
+        self.shown = None                       # (target, pin count): a new one resets zoom
         self.setMouseTracking(True)
         self.setMinimumSize(460, 460)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setToolTip("")
 
     def set_config(self, cfg):
         self.cfg = cfg
         self._layout()
+        key = (cfg["target"], len(self.items))
+        if key != self.shown:
+            self.shown = key
+            self.reset_zoom()
+        self.update()
+
+    def reset_zoom(self):
+        self.zoom = 1.0
+        self.pan = QPointF(0, 0)
+        self._fit()
         self.update()
 
     # layout in drawing units: items with pad, box, side
@@ -230,14 +245,43 @@ class PinView(QWidget):
         self._fit()
 
     def _fit(self):
-        if self.cfg is None:
+        if self.cfg is None or not hasattr(self, "world"):
             return
         w, h = self.width(), self.height()
-        sc = min(w / self.world.width(), h / self.world.height())
+        sc = min(w / self.world.width(), h / self.world.height()) * self.zoom
+        # the drawing may not leave the view: at most to its edge
+        mx = max(0.0, (self.world.width() * sc - w) / 2)
+        my = max(0.0, (self.world.height() * sc - h) / 2)
+        self.pan = QPointF(min(mx, max(-mx, self.pan.x())), min(my, max(-my, self.pan.y())))
         self.xf = QTransform()
-        self.xf.translate(w / 2, h / 2)
+        self.xf.translate(w / 2 + self.pan.x(), h / 2 + self.pan.y())
         self.xf.scale(sc, sc)
         self.xf.translate(-self.world.center().x(), -self.world.center().y())
+
+    ZOOM_MAX = 6.0
+
+    def wheelEvent(self, e):
+        """Zoom around the mouse pointer."""
+        if self.cfg is None:
+            return
+        steps = e.angleDelta().y() / 120
+        if not steps:
+            return
+        z = min(self.ZOOM_MAX, max(1.0, self.zoom * 1.2 ** steps))
+        if z == self.zoom:
+            return
+        pos = QPointF(e.pos())
+        inv, _ = self.xf.inverted()
+        world = inv.map(pos)                    # stays under the pointer
+        self.zoom = z
+        if z == 1.0:
+            self.pan = QPointF(0, 0)
+        self._fit()
+        now = self.xf.map(world)
+        self.pan += pos - now
+        self._fit()
+        self.update()
+        e.accept()
 
     def paintEvent(self, e):
         if self.cfg is None:
@@ -259,6 +303,16 @@ class PinView(QWidget):
             self._paint_chip(p, tg)
         for it in self.items:
             self._paint_box(p, it)
+        if self.zoom > 1.0 or len(self.items) > 40:     # how to zoom, in the corner
+            p.resetTransform()
+            f.setPixelSize(11)
+            p.setFont(f)
+            p.setPen(QColor("#858b95"))
+            txt = ("Wheel: zoom" if self.zoom == 1.0 else
+                   f"Zoom {self.zoom:.1f}x - wheel: zoom, right button held: move, "
+                   "right double-click: all")
+            p.drawText(QRectF(6, self.height() - 20, self.width() - 12, 16),
+                       Qt.AlignRight | Qt.AlignVCenter, txt)
 
     def _paint_chip(self, p, tg):
         b = self.body
@@ -505,6 +559,12 @@ class PinView(QWidget):
         return None
 
     def mouseMoveEvent(self, e):
+        if self.drag is not None:
+            self.pan += QPointF(e.pos() - self.drag)
+            self.drag = e.pos()
+            self._fit()
+            self.update()
+            return
         it = self.item_at(e.pos())
         pin = it["pin"] if it else None
         self.setCursor(Qt.PointingHandCursor if pin and self.clickable(pin) else Qt.ArrowCursor)
@@ -518,6 +578,10 @@ class PinView(QWidget):
             self.update()
 
     def mousePressEvent(self, e):
+        if e.button() == Qt.RightButton and self.zoom > 1.0:
+            self.drag = e.pos()                 # move the zoomed drawing
+            self.setCursor(Qt.ClosedHandCursor)
+            return
         if e.button() != Qt.LeftButton:
             return
         it = self.item_at(e.pos())
@@ -525,6 +589,17 @@ class PinView(QWidget):
             return
         r = self.xf.mapRect(it["box"])
         self.clicked.emit(it["pin"], self.mapToGlobal(QPoint(int(r.left()), int(r.bottom()) + 1)))
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.RightButton and self.drag is not None:
+            self.drag = None
+            self.setCursor(Qt.ArrowCursor)
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.RightButton:        # back to the whole drawing
+            self.reset_zoom()
+        else:
+            super().mouseDoubleClickEvent(e)
 
     def event(self, e):
         if e.type() == QEvent.ToolTip and self.cfg is not None:
@@ -562,8 +637,10 @@ class Legend(QWidget):
         self.shown = None
         self.set_entries(cg.LEGEND)
 
-    def set_entries(self, entries):
-        """The colours to explain (cg.LEGEND, or cg.LEGEND_USB on the 32U4)."""
+    def set_entries(self, entries, colors=None):
+        """The colours to explain (cg.LEGEND, or cg.LEGEND_USB on the 32U4); colors: the
+        code generator's KIND_COLORS when it has colours of its own."""
+        colors = colors or cg.KIND_COLORS
         if entries == self.shown:
             return
         self.shown = entries
@@ -576,7 +653,7 @@ class Legend(QWidget):
         for i, (kind, text) in enumerate(entries):
             r, c = divmod(i, cols)
             sw = QLabel()
-            sw.setPixmap(swatch(cg.KIND_COLORS[kind], 12))
+            sw.setPixmap(swatch(colors[kind], 12))
             g.addWidget(sw, r, 2 * c)
             lab = QLabel(text)
             lab.setStyleSheet("color: #aab2bd;")

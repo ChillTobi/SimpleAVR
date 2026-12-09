@@ -3,13 +3,15 @@
 The target is the family and the number of pins (the pin derivative: 28, 32, 48 or 64
 pins); the flash size (AVR128 / AVR64 / AVR32) comes from the project's device. The chip's
 pins get a function: unused, GPIO (with pull-up, inverted input, pin interrupt), a signal
-of a USART, SPI, TWI, TCA or TCB, an ADC input, the DAC output, VREFA or the reset pin.
-A peripheral's pins move together: choosing one of its signals at a pin selects the
-PORTMUX route that has the signal there. The pin data comes from the device pack
-(simpleavr_codegen_dx_data). generate() turns the settings into C files for avr-libc
+of a USART, SPI, TWI, TCA, TCB, TCD, an analog comparator, a zero-cross detector, a CCL
+look-up table, an event output or an op amp (AVR DB), an ADC input, the DAC output, VREFA
+or the reset pin. A peripheral's pins move together: choosing one of its signals at a pin
+selects the PORTMUX route that has the signal there. The pin data comes from the device
+pack (simpleavr_codegen_dx_data). generate() turns the settings into C files for avr-libc
 (<avr/io.h> of the AVR-Dx pack): board.h, system.c/h (clock: OSCHF with auto-tune, the DB's
 crystal oscillator, external clock, prescaler; watchdog), gpio.c/h, usartN.c/h, spiN.c/h,
-twiN.c/h, timer.c/h (TCA, TCB), adc.c/h, dac.c/h, rtc.c/h and, when asked for, main.c.
+twiN.c/h, timer.c/h (TCA with split mode, TCB, TCD), adc.c/h, dac.c/h, ac.c/h, zcd.c/h,
+ccl.c/h, evsys.c/h, opamp.c/h, rtc.c/h and, when asked for, main.c.
 
 The same interface as simpleavr_codegen (the AVR code generator): the window of
 simpleavr_codegen_ui works with this module. Code between /* USER CODE BEGIN x */ and
@@ -21,10 +23,13 @@ import json
 import re
 
 # shared with the AVR code generator (the window uses them through this module too)
-from simpleavr_codegen import (GEN_MARK, CONFIG_EXT, KIND_COLORS, _ub, _head, _header,  # noqa: F401
+from simpleavr_codegen import (GEN_MARK, CONFIG_EXT, _ub, _head, _header,  # noqa: F401
                                fmt_hz, merge_user_code, is_generated, plan, write_files,
                                config_path)
+from simpleavr_codegen import KIND_COLORS as _KC
 import simpleavr_codegen_dx_data as dd
+
+KIND_COLORS = dict(_KC, logic="#b39ddb", event="#ffab91")
 
 ARCH = "avrdx"
 FAMILY_NAME = {"DA": "AVR DA", "DB": "AVR DB"}
@@ -150,24 +155,40 @@ POWER_KIND = {"VDD0": "vcc", "VDD1": "vcc", "VDD2": "vcc", "VDDIO2": "vcc", "AVD
               "GND0": "gnd", "GND1": "gnd", "GND2": "gnd", "AGND": "gnd", "UPDI": "reset"}
 
 LEGEND = (("gnd", "GND"), ("vcc", "VDD, VDDIO2"), ("avcc", "AVDD"), ("reset", "Reset, UPDI"),
-          ("unused", "Unused"), ("gpio", "GPIO"), ("analog", "Analog (ADC, DAC)"),
-          ("aref", "VREFA"), ("uart", "USART"), ("i2c", "TWI (I2C)"), ("spi", "SPI"),
-          ("timer", "Timer (TCA, TCB)"), ("clock", "Clock"))
+          ("unused", "Unused"), ("gpio", "GPIO"),
+          ("analog", "Analog (ADC, DAC, AC, ZCD, OPAMP)"), ("aref", "VREFA"),
+          ("uart", "USART"), ("i2c", "TWI (I2C)"), ("spi", "SPI"),
+          ("timer", "Timer (TCA, TCB, TCD)"), ("logic", "CCL (logic)"),
+          ("event", "Event output"), ("clock", "Clock"))
 
 # the instances: the code generator's key and its kind
-KINDS = {"USART": "uart", "SPI": "spi", "TWI": "i2c", "TCA": "timer", "TCB": "timer"}
-SIGNAL_TEXT = {"TXD": "TX", "RXD": "RX", "MOSI": "MOSI", "MISO": "MISO", "SCK": "SCK",
-               "SDA": "SDA", "SCL": "SCL", "WO": "WO", "WO0": "WO0", "WO1": "WO1",
-               "WO2": "WO2"}
+KINDS = {"USART": "uart", "SPI": "spi", "TWI": "i2c", "TCA": "timer", "TCB": "timer",
+         "TCD": "timer", "AC": "analog", "ZCD": "analog", "LUT": "logic", "EVOUT": "event",
+         "OP": "analog"}
+SIGNAL_TEXT = {"TXD": "TX", "RXD": "RX"}
 # the signals that switching an instance on takes
 DEFAULT_SIGNALS = {"USART": ("TXD", "RXD"), "SPI": ("MOSI", "MISO", "SCK"),
-                   "TWI": ("SDA", "SCL"), "TCA": (), "TCB": ()}
+                   "TWI": ("SDA", "SCL")}
+
+
+def _base(inst):
+    """'USART0' -> 'USART', 'EVOUTA' -> 'EVOUT'."""
+    return "EVOUT" if inst.startswith("EVOUT") else re.sub(r"\d", "", inst)
+
+
 ALL_INSTANCES = tuple(sorted({i for v in dd.INSTANCES.values() for i in v},
                              key=lambda s: (re.sub(r"\d", "", s), s)))
+ROUTED_INSTANCES = tuple(sorted({i for v in dd.ROUTES.values() for i in v}))
+EVOUTS = tuple(i.lower() for i in ROUTED_INSTANCES if i.startswith("EVOUT"))
 TIMERS = tuple(i.lower() for i in ALL_INSTANCES if i.startswith(("TCA", "TCB")))
 USARTS = tuple(i.lower() for i in ALL_INSTANCES if i.startswith("USART"))
 SPIS = tuple(i.lower() for i in ALL_INSTANCES if i.startswith("SPI"))
 TWIS = tuple(i.lower() for i in ALL_INSTANCES if i.startswith("TWI"))
+TCDS = tuple(i.lower() for i in ALL_INSTANCES if i.startswith("TCD"))
+ACS = tuple(i.lower() for i in ALL_INSTANCES if i.startswith("AC"))
+ZCDS = tuple(i.lower() for i in ALL_INSTANCES if i.startswith("ZCD"))
+LUTS = tuple(i.lower() for i in ALL_INSTANCES if i.startswith("LUT"))
+OPS = tuple(i.lower() for i in ALL_INSTANCES if i.startswith("OP"))
 
 # fid: (menu text, short text, colour kind, peripheral)
 FUNCS = {
@@ -186,15 +207,30 @@ FUNCS = {
     "clkout": ("Clock output (CLKOUT)", "CLKOUT", "clock", "system"),
 }
 CLOCK_FUNCS = ("xtal32k1", "xtal32k2", "xtalhf1", "xtalhf2", "extclk", "clkout")
-for _i in ALL_INSTANCES:
-    _base = re.sub(r"\d", "", _i)
+for _i in ROUTED_INSTANCES:
     _sigs = sorted({s for tg in dd.ROUTES for r in dd.ROUTES[tg].get(_i, {}).values()
                     for s in r})
     for _s in _sigs:
-        FUNCS[f"{_i.lower()}_{_s.lower()}"] = (f"{_i} {_s}", f"{_i} {SIGNAL_TEXT.get(_s, _s)}",
-                                               KINDS[_base], _i.lower())
+        _long = {"OUT": f"{_i} output"}.get(_s, f"{_i} {_s}")
+        FUNCS[f"{_i.lower()}_{_s.lower()}"] = (_long, f"{_i} {SIGNAL_TEXT.get(_s, _s)}",
+                                               KINDS[_base(_i)], _i.lower())
 ROUTED = {f: (FUNCS[f][3].upper(), f.split("_", 1)[1].upper()) for f in FUNCS
-          if FUNCS[f][3] and FUNCS[f][3].upper() in ALL_INSTANCES}
+          if FUNCS[f][3] and FUNCS[f][3].upper() in ROUTED_INSTANCES}
+# inputs at fixed pins
+FUNCS["ac_in"] = ("Analog comparator input", "AC input", "analog", "ac")
+for _z in ZCDS:
+    FUNCS[f"{_z}_in"] = (f"{_z.upper()} input (ZCIN, through a resistor)", f"{_z.upper()} IN",
+                         "analog", _z)
+for _o in OPS:
+    for _s, _t in (("inp", "positive input"), ("inn", "negative input"), ("out", "output")):
+        FUNCS[f"{_o}_{_s}"] = (f"OPAMP {_o.upper()} {_t}", f"{_o.upper()} {_s.upper()}",
+                               "analog", _o)
+for _l in LUTS:
+    for _k in range(3):
+        FUNCS[f"{_l}_in{_k}"] = (f"CCL {_l.upper()} input IN{_k}", f"{_l.upper()} IN{_k}",
+                                 "logic", _l)
+ANALOG_FUNCS = ("ain", "dac", "vrefa", "ac_in") + tuple(f"{z}_in" for z in ZCDS) + \
+    tuple(f"{o}_{x}" for o in OPS for x in ("inp", "inn", "out"))
 SENSES = (("none", "No interrupt"), ("both", "Both edges"), ("rising", "Rising edge"),
           ("falling", "Falling edge"), ("low", "Low level"))
 ISC = {"none": "PORT_ISC_INTDISABLE_gc", "both": "PORT_ISC_BOTHEDGES_gc",
@@ -241,7 +277,21 @@ def pin_funcs(target):
     for key, fid in (("DAC0_OUT", "dac"), ("VREF_VREFA", "vrefa")):
         if fixed(target, key) in out:
             out[fixed(target, key)].append(fid)
-    for inst in dd.INSTANCES[target]:
+    for pad in sorted({p for v in dd.AC_IN[target].values() for p in v.values()}):
+        if pad in out:
+            out[pad].append("ac_in")
+    for z, pad in dd.ZCD_IN[target].items():
+        if pad in out:
+            out[pad].append(f"{z.lower()}_in")
+    for o, pins in dd.OPAMP_PINS[target].items():
+        for sig, pad in pins.items():
+            if pad in out:
+                out[pad].append(f"{o.lower()}_{sig.lower()}")
+    for lut, pins in dd.LUT_IN[target].items():
+        for sig, pad in pins.items():
+            if pad in out:
+                out[pad].append(f"{lut.lower()}_{sig.lower()}")
+    for inst in dd.ROUTES[target]:
         for route in route_order(target, inst):
             for sig, pad in route_pins(target, inst, route).items():
                 fid = f"{inst.lower()}_{sig.lower()}"
@@ -282,6 +332,9 @@ def pin_alt(target, pin):
             parts.append(f"{inst} {sig} ({'/'.join(rs)})")
         elif fid == "ain":
             parts.append(f"AIN{dd.AIN[target][pin]}")
+        elif fid == "ac_in":
+            parts.append("/".join(f"{a} {k}" for a, v in dd.AC_IN[target].items()
+                                  for k, p in v.items() if p == pin))
         else:
             parts.append(FUNCS[fid][1])
     for fid, pad in clock_pins(target).items():
@@ -327,6 +380,8 @@ def default_name(target, pin):
 
 
 FUNC_NAME = {"dac": "DAC_OUT", "vrefa": "VREFA", "reset": "RESET"}
+FUNC_NAME.update({f: f.upper() for f in FUNCS if f.startswith(("zcd", "op")) or
+                  re.match(r"lut\d_in", f)})
 
 
 def pin_name(cfg, pin):
@@ -400,7 +455,11 @@ def _usart_defaults():
 
 def _timer_defaults(t):
     if t.startswith("tca"):
-        return {"on": False, "mode": "pwm", "presc": 1, "period": 23999, "duty": [50, 50, 50],
+        return {"on": False, "mode": "pwm", "presc": 1, "period": 23999, "hperiod": 255,
+                "duty": [50] * 6, "irq": False}
+    if t.startswith("tcd"):
+        return {"on": False, "clock": "clkper", "cntpres": 1, "syncpres": 1, "period": 2399,
+                "outputs": "independent", "duty_a": 50, "duty_b": 50, "dead": 0,
                 "irq": False}
     return {"on": False, "mode": "pwm8", "clock": "div2", "period": 255, "duty": 50,
             "irq": False}
@@ -419,12 +478,14 @@ def default_config(target="da28", flash=128, s=False):
                    "f_cpu": 24_000_000, "wdt": "off", "wdt_period": "1KCLK",
                    "clkout": False, "unused": "disable", "sei": True, "main": True,
                    "vdd_mv": 3300},
-        "routes": {i: route_order(target, i)[0] for i in instances(target)
-                   if route_order(target, i)},
+        "routes": {i.lower(): route_order(target, i)[0] for i in dd.ROUTES[target]},
         "adc": {"ref": "vdd", "aref_mv": 2500, "res": 12, "samplen": 0, "accum": 1,
                 "temp": False},
         "dac": {"ref": "vdd"},
         "rtc": {"on": False, "clock": "osc32k", "period": 1024, "irq": True},
+        "acref": {"ref": "2v048"},              # VREF.ACREF: the DACREF of the comparators
+        "ccl": {"seq": ["DISABLE"] * 3},        # the sequencers of LUT0/1, 2/3, 4/5
+        "evsys": {"ch": [{"gen": "OFF", "users": ["OFF"] * 3} for _ in range(10)]},
     }
     for i in ALL_INSTANCES_LOWER:              # all: the pages read them on any target
         if i.startswith("usart"):
@@ -435,6 +496,16 @@ def default_config(target="da28", flash=128, s=False):
             cfg[i] = {"freq": 100_000, "pullup": False, "timeout": True}
         elif i.startswith("tc"):
             cfg[i] = _timer_defaults(i)
+        elif i.startswith("ac"):
+            cfg[i] = {"on": False, "pos": "AINP0", "neg": "DACREF", "dacref_mv": 1024,
+                      "hyst": "NONE", "invert": False, "irq": "none"}
+        elif i.startswith("zcd"):
+            cfg[i] = {"on": False, "invert": False, "irq": "none"}
+        elif i.startswith("lut"):
+            cfg[i] = {"on": False, "truth": 0x00, "in": ["MASK"] * 3, "filter": "DISABLE",
+                      "edge": False, "clock": "CLKPER", "irq": "none"}
+        elif i.startswith("op"):
+            cfg[i] = {"on": False, "mode": "follower", "pos": "inp", "gain": 3}
     set_clock(cfg)
     return cfg
 
@@ -476,8 +547,15 @@ def load_config(path, target="da28", flash=128, s=False):
             pc["func"] = "unused"
     for t in TIMERS:
         if t.startswith("tca") and t in cfg:
-            d = list(cfg[t]["duty"])[:3]
-            cfg[t]["duty"] = d + [50] * (3 - len(d))
+            d = list(cfg[t]["duty"])[:6]
+            cfg[t]["duty"] = d + [50] * (6 - len(d))
+    ch = list(cfg["evsys"]["ch"])[:10]
+    cfg["evsys"]["ch"] = [dict({"gen": "OFF", "users": ["OFF"] * 3}, **x) for x in ch] + \
+        [{"gen": "OFF", "users": ["OFF"] * 3} for _ in range(10 - len(ch))]
+    for x in cfg["evsys"]["ch"]:
+        x["users"] = (list(x["users"]) + ["OFF"] * 3)[:3]
+    for lut in LUTS:
+        cfg[lut]["in"] = (list(cfg[lut]["in"]) + ["MASK"] * 3)[:3]
     set_clock(cfg)
     return cfg
 
@@ -571,15 +649,17 @@ def modules(cfg, lang="c"):
     for i in USARTS + SPIS + TWIS:
         if used(cfg, i):
             out.append(i)
-    if any(used(cfg, t) for t in TIMERS if has(cfg, t)):
+    if any(used(cfg, t) for t in TIMERS + TCDS if has(cfg, t)):
         out.append("timer")
-    for m in ("adc", "dac", "rtc"):
+    for m in ("adc", "dac", "rtc", "ac", "zcd", "ccl", "evsys", "opamp"):
         if used(cfg, m):
             out.append(m)
     return out
 
 
-MODULES = ("gpio",) + USARTS + SPIS + TWIS + ("timer", "adc", "dac", "rtc")
+MODULES = ("gpio",) + USARTS + SPIS + TWIS + ("timer", "adc", "dac", "rtc", "ac", "zcd", "ccl",
+                                              "evsys", "opamp")
+GROUPS = {"ac": ACS, "zcd": ZCDS, "ccl": LUTS, "opamp": OPS}
 
 
 def func_pins(cfg, fid):
@@ -610,19 +690,62 @@ def pins_of(cfg, per):
     return [p for p in io_pins(cfg["target"]) if FUNCS[cfg["pins"][p]["func"]][3] == per]
 
 
+def evsys_used(cfg):
+    """The channels in use: [(n, generator, [users])]."""
+    out = []
+    for n, ch in enumerate(cfg["evsys"]["ch"][:ev_channels(cfg)]):
+        us = list(dict.fromkeys(u for u in ch["users"] if u != "OFF"))
+        if ch["gen"] != "OFF" or us:
+            out.append((n, ch["gen"], us))
+    return out
+
+
+def ev_channels(cfg_or_target):
+    tg = cfg_or_target if isinstance(cfg_or_target, str) else cfg_or_target["target"]
+    return len(dd.EV_GENS[tg])
+
+
+def ev_generators(target, n):
+    """[(value, text)] of the generators of channel n: OFF, the peripherals, the pins."""
+    out = [("OFF", "Off")] + [(g, g.replace("_", " ")) for g in dd.EV_GENS[target][n]]
+    for port in dd.EV_PORTS[target][n]:
+        for p in io_pins(target):
+            if p[1] == port[4]:
+                out.append((f"{port}_PIN{p[2]}", f"Pin {p}"))
+    return out
+
+
+def ev_users(target):
+    return [("OFF", "-")] + [(u, u) for u in dd.EV_USERS[target]]
+
+
+def ev_user_channel(cfg, user):
+    for n, ch in enumerate(cfg["evsys"]["ch"][:ev_channels(cfg)]):
+        if user in ch["users"]:
+            return n
+    return None
+
+
 def used(cfg, per):
     if per in ("system", "gpio"):
         return True
+    if per in GROUPS:
+        return any(used(cfg, i) for i in GROUPS[per] if has(cfg, i))
+    if per == "evsys":
+        return bool(evsys_used(cfg))
+    if per in EVOUTS:
+        return bool(pins_of(cfg, per))
     if per in ALL_INSTANCES_LOWER and not has(cfg, per):
         return False
-    if per in TIMERS:
+    if per in TIMERS + TCDS + ACS + ZCDS + LUTS + OPS:
         return bool(cfg[per]["on"]) or bool(pins_of(cfg, per))
     if per in ALL_INSTANCES_LOWER:
         return bool(pins_of(cfg, per))
     if per == "adc":
         return bool(func_pins(cfg, "ain")) or cfg["adc"]["temp"]
     if per == "dac":
-        return bool(func_pins(cfg, "dac"))
+        return bool(func_pins(cfg, "dac")) or any(
+            has(cfg, o) and cfg[o]["on"] and cfg[o]["pos"] == "dac" for o in OPS)
     if per == "rtc":
         return bool(cfg["rtc"]["on"])
     return False
@@ -664,11 +787,14 @@ def switch(cfg, per, on):
     (frees them). Returns (changed pins, ['pin (function)' that were busy])."""
     changed, busy = set(), []
     tg = cfg["target"]
-    if per in TIMERS:
+    if per in TIMERS + TCDS + ACS + ZCDS + LUTS + OPS:
         cfg[per]["on"] = on
-        if not on:
-            for p in pins_of(cfg, per):
-                changed |= assign(cfg, p, "unused")
+        if on:
+            return claim(cfg, per)
+        for p in pins_of(cfg, per):
+            changed |= assign(cfg, p, "unused")
+        if per in ACS:
+            changed |= claim(cfg, per)[0]       # its inputs, unless another AC uses them
         return changed, busy
     if per == "rtc":
         cfg["rtc"]["on"] = on
@@ -680,7 +806,7 @@ def switch(cfg, per, on):
             inst = per.upper()
             rp = route_pins(tg, inst, cfg["routes"][per])
             sigs = [(f"{per}_{s.lower()}", rp[s])
-                    for s in DEFAULT_SIGNALS[re.sub(r"\d", "", inst)] if s in rp]
+                    for s in DEFAULT_SIGNALS.get(_base(inst), ()) if s in rp]
         for fid, p in sigs:
             if p is None or p not in cfg["pins"]:
                 continue
@@ -697,10 +823,78 @@ def switch(cfg, per, on):
     return changed, busy
 
 
+def needed_pins(cfg, per):
+    """{pin: function} that an analog / logic peripheral needs for its settings."""
+    tg = cfg["target"]
+    k = cfg.get(per, {})
+    out = {}
+    if per in ACS:
+        ins = dd.AC_IN[tg].get(per.upper(), {})
+        for key in ("pos", "neg"):
+            pad = ins.get(k[key])
+            if pad and not cfg["pins"][pad]["func"] in ANALOG_FUNCS:
+                out[pad] = "ac_in"
+    elif per in ZCDS:
+        pad = dd.ZCD_IN[tg].get(per.upper())
+        if pad:
+            out[pad] = f"{per}_in"
+    elif per in OPS:
+        pins = dd.OPAMP_PINS[tg].get(per.upper(), {})
+        want = ["OUT"] + (["INP"] if k["pos"] == "inp" else []) + \
+            (["INN"] if k["mode"] == "external" else [])
+        out.update({pins[w]: f"{per}_{w.lower()}" for w in want if w in pins})
+    elif per in LUTS:
+        pins = dd.LUT_IN[tg].get(per.upper(), {})
+        for n, src in enumerate(k["in"]):
+            if src == f"IN{n}" and f"IN{n}" in pins:
+                out[pins[f"IN{n}"]] = f"{per}_in{n}"
+    return out
+
+
+def claim(cfg, per):
+    """Give the pins a peripheral needs their function where they are free. Returns
+    (changed pins, ['pin (function)' that were busy])."""
+    changed, busy = set(), []
+    tg = cfg["target"]
+    if per in ACS:                              # inputs no comparator uses any more
+        keep = {dd.AC_IN[tg].get(a.upper(), {}).get(cfg[a][k]) for a in ACS
+                if has(cfg, a) and cfg[a]["on"] for k in ("pos", "neg")}
+        for p in func_pins(cfg, "ac_in"):
+            if p not in keep:
+                changed |= assign(cfg, p, "unused")
+    elif per in OPS + LUTS + ZCDS:
+        need = needed_pins(cfg, per)
+        for p in pins_of(cfg, per):
+            if cfg["pins"][p]["func"] not in ROUTED and need.get(p) != cfg["pins"][p]["func"]:
+                changed |= assign(cfg, p, "unused")
+    if not cfg[per]["on"]:
+        return changed, busy
+    for p, fid in needed_pins(cfg, per).items():
+        cur = cfg["pins"][p]["func"]
+        if cur == fid:
+            continue
+        if cur == "unused":
+            changed |= assign(cfg, p, fid)
+        else:
+            busy.append(f"{p} ({func_text(cfg, cur, True)})")
+    return changed, busy
+
+
+def ac_input_text(cfg, ac, key):
+    """[(value, text)] of an AC's positive (key 'pos') or negative ('neg') inputs."""
+    ins = dd.AC_IN[cfg["target"]].get(ac.upper(), {})
+    pre = "AINP" if key == "pos" else "AINN"
+    out = [(k, f"{k} ({p})") for k, p in sorted(ins.items()) if k.startswith(pre)]
+    if key == "neg":
+        out.append(("DACREF", "DACREF (internal reference)"))
+    return out
+
+
 def route_text(target, per, route):
     """'ALT1: TX PA4, RX PA5' (the signals the generator uses)."""
     rp = route_pins(target, per.upper(), route)
-    order = ("TXD", "RXD", "MOSI", "MISO", "SCK", "SDA", "SCL", "WO", "WO0", "WO1", "WO2")
+    order = ("TXD", "RXD", "MOSI", "MISO", "SCK", "SDA", "SCL", "WO", "WO0", "WO1", "WO2",
+             "WO3", "WO4", "WO5", "WOA", "WOB", "WOC", "WOD", "OUT")
     return f"{route}: " + ", ".join(
         f"{SIGNAL_TEXT.get(sg, sg)} {p}" for sg, p in
         sorted(rp.items(), key=lambda x: order.index(x[0]) if x[0] in order else 99))
@@ -713,7 +907,7 @@ def set_route(cfg, per, route):
     inst = per.upper()
     if route not in route_order(tg, inst) or cfg["routes"].get(per) == route:
         return set(), []
-    old = funcs_of(cfg, per)
+    old = {f: p for f, p in funcs_of(cfg, per).items() if f in ROUTED}
     cfg["routes"][per] = route
     changed, busy = set(), []
     for fid, p in old.items():
@@ -772,20 +966,44 @@ def adc_div(f):
 
 def timer_max(cfg, t):
     if t.startswith("tca"):
-        return 65535
+        return 255 if cfg[t]["mode"] == "split" else 65535
+    if t.startswith("tcd"):
+        return 4095
     return 255 if cfg[t]["mode"] == "pwm8" else 65535
+
+
+TCD_CLOCKS = (("clkper", "System clock (CLK_PER)"), ("oschf", "OSCHF (undivided)"),
+              ("extclk", "EXTCLK / crystal (XOSCHF)"))
+TCD_CNTPRES = (1, 4, 32)
+TCD_SYNCPRES = (1, 2, 4, 8)
+TCD_PRESC = sorted({(a * b, a, b) for a in TCD_CNTPRES for b in TCD_SYNCPRES})
+
+
+def tcd_source_hz(cfg, f=None):
+    """The clock of TCD0 before its prescalers."""
+    s = cfg["system"]
+    k = cfg["tcd0"]["clock"]
+    if k == "oschf":
+        return s["oschf"]
+    if k == "extclk":
+        return s["xtal_hz"] if s["clock"] == "xoschf" else s["extclk_hz"]
+    return f if f is not None else s["f_cpu"]
 
 
 def timer_clock(cfg, t, f):
     c = cfg[t]
+    if t.startswith("tcd"):
+        return tcd_source_hz(cfg, f) / (c["cntpres"] * c["syncpres"])
     return f / (c["presc"] if t.startswith("tca") else TCB_DIV[c["clock"]])
 
 
-def timer_freq(cfg, t, f):
+def timer_freq(cfg, t, f, high=False):
     c = cfg[t]
     clk = timer_clock(cfg, t, f)
     if t.startswith("tca") and c["mode"] == "pwm_dual":
         return clk / (2 * max(1, c["period"]))
+    if high:                                    # TCA split mode: the high byte timer
+        return clk / (c["hperiod"] + 1)
     return clk / (c["period"] + 1)
 
 
@@ -793,13 +1011,23 @@ def fit_timer(cfg, t, f, hz):
     """Prescaler and period for a frequency (the smallest prescaler that fits: the finest
     duty steps). Returns the real frequency or None."""
     c = cfg[t]
-    opts = TCA_PRESC if t.startswith("tca") else [k for k, _, _ in TCB_CLOCKS]
-    for o in opts:
-        clk = f / (o if t.startswith("tca") else TCB_DIV[o])
+    if t.startswith("tcd"):
+        opts = [(n, (a, b)) for n, a, b in TCD_PRESC]
+        src = tcd_source_hz(cfg, f)
+    elif t.startswith("tca"):
+        opts = [(n, n) for n in TCA_PRESC]
+        src = f
+    else:
+        opts = [(TCB_DIV[k], k) for k, _, _ in TCB_CLOCKS]
+        src = f
+    for div, o in opts:
+        clk = src / div
         top = round(clk / (2 * hz)) if (t.startswith("tca") and c["mode"] == "pwm_dual") \
             else round(clk / hz) - 1
         if 1 <= top <= timer_max(cfg, t):
-            if t.startswith("tca"):
+            if t.startswith("tcd"):
+                c["cntpres"], c["syncpres"] = o
+            elif t.startswith("tca"):
                 c["presc"] = o
             else:
                 c["clock"] = o
@@ -808,10 +1036,24 @@ def fit_timer(cfg, t, f, hz):
     return None
 
 
+def tcd_compare(cfg):
+    """(CMPASET, CMPACLR, CMPBSET, CMPBCLR) of TCD0 in one ramp mode."""
+    k = cfg["tcd0"]
+    top = int(k["period"])
+    a = round(k["duty_a"] * (top + 1) / 100)
+    if k["outputs"] == "complementary":         # A, dead time, B, dead time
+        dt = int(k["dead"])
+        a = max(dt + 1, min(a, top - dt))
+        return dt, a, min(a + dt, top), top
+    b = round(k["duty_b"] * (top + 1) / 100)
+    return 0, min(a, top), max(0, top - b), top
+
+
 def timer_modes(t):
     if t.startswith("tca"):
         return (("pwm", "PWM, single slope (TOP = PER)"),
                 ("pwm_dual", "PWM, dual slope (TOP = PER)"),
+                ("split", "Split: two 8 bit PWM timers (WO0..2, WO3..5)"),
                 ("timer", "Timer (normal, TOP = PER)"))
     return (("pwm8", "8 bit PWM (period CCMPL, duty CCMPH)"),
             ("timer", "Periodic interrupt (16 bit, TOP = CCMP)"))
@@ -829,6 +1071,10 @@ def adc_channels(cfg):
         out.append(("VDDIO2DIV10", "ADC_MUXPOS_VDDIO2DIV10_gc"))
     if used(cfg, "dac"):
         out.append(("DAC0", "ADC_MUXPOS_DAC0_gc"))
+    for o in OPS:                               # the OPAMP outputs are ADC inputs too
+        for p in func_pins(cfg, f"{o}_out"):
+            if p in dd.AIN[cfg["target"]]:
+                out.append((f"{o.upper()}_OUT", f"ADC_MUXPOS_AIN{dd.AIN[cfg['target']][p]}_gc"))
     return out
 
 
@@ -838,6 +1084,50 @@ def ref_mv(cfg, ref):
     if ref == "vrefa":
         return int(cfg["adc"]["aref_mv"])
     return REF_MV[ref]
+
+
+AC_HYST = (("NONE", "None"), ("SMALL", "Small (10 mV)"), ("MEDIUM", "Medium (25 mV)"),
+           ("LARGE", "Large (50 mV)"))
+EDGES = (("none", "No interrupt"), ("both", "Both edges"), ("rising", "Rising edge"),
+         ("falling", "Falling edge"))
+
+
+def ac_dacref(cfg, ac):
+    """The DACREF register of an AC: VREF.ACREF * DACREF / 256."""
+    return round(int(cfg[ac]["dacref_mv"]) * 256 / ref_mv(cfg, cfg["acref"]["ref"]))
+
+
+# OPAMP: the resistor ladder taps WIP0..7, R2 / R1 and the non-inverting gain 1 + R2 / R1
+OP_LADDER = ((15, 1), (14, 2), (12, 4), (8, 8), (6, 10), (4, 12), (2, 14), (1, 15))
+OP_GAINS = tuple(1 + r2 / r1 for r1, r2 in OP_LADDER)
+OP_MODES = (("follower", "Voltage follower (buffer, gain 1)"),
+            ("pga", "Non-inverting amplifier (internal resistors)"),
+            ("external", "Open: INN at its pin (external feedback)"))
+OP_POS = (("inp", "INP pin"), ("dac", "DAC output"), ("vdddiv2", "VDD / 2"),
+          ("gnd", "GND"))
+
+CCL_FILTERS = (("DISABLE", "None"), ("SYNCH", "Synchronizer (2 clocks)"),
+               ("FILTER", "Filter (4 clocks)"))
+CCL_CLOCKS = (("CLKPER", "System clock"), ("IN2", "Input 2"), ("OSCHF", "OSCHF"),
+              ("OSC32K", "32.768 kHz oscillator"), ("OSC1K", "1.024 kHz"))
+CCL_SEQS = (("DISABLE", "Off"), ("DFF", "D flip-flop"), ("JK", "JK flip-flop"),
+            ("LATCH", "D latch"), ("RS", "RS latch"))
+CCL_SRC_TEXT = {"MASK": "Masked (0)", "FEEDBACK": "Feedback (sequencer / own output)",
+                "LINK": "Link (the next LUT's output)", "EVENTA": "Event A",
+                "EVENTB": "Event B"}
+
+
+def ccl_sources(target, n, lut):
+    """[(value, text)] of the sources of a LUT's input n."""
+    out = []
+    pad = dd.LUT_IN[target].get(lut.upper(), {}).get(f"IN{n}")
+    for v in dd.CCL_INSEL[target][n]:
+        if v == f"IN{n}":
+            t = f"Pin IN{n} ({pad})" if pad else f"Pin IN{n} (not on this chip)"
+        else:
+            t = CCL_SRC_TEXT.get(v, f"{v} output")
+        out.append((v, t))
+    return out
 
 
 # ── checks ───────────────────────────────────────────────────────────────────
@@ -950,6 +1240,114 @@ def check(cfg, f_cpu=None):
         if c["mode"] == "timer" and pins_of(cfg, t):
             out.append(("warning", f"{T}: in timer mode the outputs "
                         f"({', '.join(pins_of(cfg, t))}) stay low."))
+        if t.startswith("tca"):
+            hi = [p for f, p in funcs_of(cfg, t).items() if f[-1] in "345"]
+            if hi and c["mode"] != "split":
+                out.append(("error", f"{T}: WO3..WO5 ({', '.join(hi)}) work in split mode "
+                            "only."))
+            if c["mode"] == "split" and not 1 <= c["hperiod"] <= 255:
+                out.append(("error", f"{T}: the high period is 1 .. 255."))
+    for t in TCDS:
+        if not used(cfg, t):
+            continue
+        k = cfg[t]
+        T = t.upper()
+        if not 1 <= k["period"] <= 4095:
+            out.append(("error", f"{T}: the period is 1 .. 4095 (12 bit)."))
+        if k["clock"] == "extclk" and s["clock"] not in ("xoschf", "extclk"):
+            out.append(("error", f"{T}: EXTCLK as its clock needs the system clock from "
+                        "EXTCLK or the crystal."))
+        if k["clock"] == "oschf" and s["clock"] != "oschf":
+            out.append(("warning", f"{T}: the OSCHF runs for {T} at {fmt_hz(s['oschf'])}."))
+        if tcd_source_hz(cfg, f) > 48_000_000:
+            out.append(("error", f"{T}: its clock is 48 MHz at the most."))
+        if cfg["routes"].get(t) not in (None, "DEFAULT") and pins_of(cfg, t):
+            out.append(("warning", f"{T}: on early silicon revisions the other routes do "
+                        "not work (errata); DEFAULT (PA4..PA7) always does."))
+        if k["outputs"] == "complementary" and 2 * int(k["dead"]) >= k["period"]:
+            out.append(("error", f"{T}: the dead time is too long for the period."))
+    # analog comparators
+    for a in ACS:
+        if not (has(cfg, a) and used(cfg, a)):
+            continue
+        k = cfg[a]
+        A = a.upper()
+        ins = dd.AC_IN[tg].get(A, {})
+        for key in ("pos", "neg"):
+            if k[key] == "DACREF":
+                continue
+            pad = ins.get(k[key])
+            if pad is None:
+                out.append(("error", f"{A}: the {device_name(cfg)} has no {k[key]}."))
+            elif pins[pad]["func"] not in ANALOG_FUNCS:
+                out.append(("error", f"{A}: its input {k[key]} needs {pad} as an analog "
+                            "input ('Analog comparator input')."))
+        if k["neg"] == "DACREF" and ac_dacref(cfg, a) > 255:
+            out.append(("error", f"{A}: DACREF {k['dacref_mv']} mV is above the reference."))
+    for z in ZCDS:
+        if has(cfg, z) and used(cfg, z) and not func_pins(cfg, f"{z}_in"):
+            out.append(("error", f"{z.upper()}: its input "
+                        f"{dd.ZCD_IN[tg].get(z.upper())} is not set to ZCIN."))
+    # CCL
+    for lut in LUTS:
+        if not (has(cfg, lut) and used(cfg, lut)):
+            continue
+        k = cfg[lut]
+        L = lut.upper()
+        for n, src in enumerate(k["in"]):
+            if src not in dd.CCL_INSEL[tg][n]:
+                out.append(("error", f"{L}: input {n} cannot be {src} on the "
+                            f"{device_name(cfg)}."))
+            elif src == f"IN{n}":
+                pad = dd.LUT_IN[tg].get(L, {}).get(f"IN{n}")
+                if pad is None:
+                    out.append(("error", f"{L}: the {device_name(cfg)} has no pin IN{n}."))
+                elif pins[pad]["func"] != f"{lut}_in{n}":
+                    out.append(("error", f"{L}: input IN{n} needs {pad}."))
+            elif src in ("EVENTA", "EVENTB") and \
+                    ev_user_channel(cfg, f"CCL{L}{src[-1]}") is None:
+                out.append(("warning", f"{L}: input {n} is {src}: connect the user "
+                            f"CCL{L}{src[-1]} to a channel (Event system page)."))
+            elif src == "LINK":
+                nxt = f"lut{(int(lut[3]) + 1) % len([x for x in LUTS if has(cfg, x)])}"
+                if not used(cfg, nxt):
+                    out.append(("warning", f"{L}: input {n} is LINK, the output of "
+                                f"{nxt.upper()}, which is off."))
+        if k["edge"] and k["filter"] == "DISABLE":
+            out.append(("error", f"{L}: the edge detector needs the synchronizer or the "
+                        "filter."))
+        if k["clock"] == "IN2" and k["in"][2] != "MASK":
+            out.append(("warning", f"{L}: with IN2 as its clock, input 2 is masked."))
+    # event system
+    seen = {}
+    for n, gen, users in evsys_used(cfg):
+        if gen == "OFF" and users:
+            out.append(("warning", f"Event channel {n}: users, but no generator."))
+        if gen.startswith("PORT") and gen.split("_PIN")[0][4] not in ports(tg):
+            out.append(("error", f"Event channel {n}: no {gen} on this chip."))
+        for u in users:
+            seen.setdefault(u, []).append(n)
+            if u.startswith("EVSYSEVOUT"):
+                eo = "evout" + u[-1].lower()
+                if not pins_of(cfg, eo):
+                    out.append(("error", f"Event channel {n}: the user EVOUT{u[-1]} needs "
+                                f"its pin ({func_pin(cfg, eo + '_out')}) set to "
+                                "'EVOUT output'."))
+    for u, ns in seen.items():
+        if len(ns) > 1:
+            out.append(("error", f"The event user {u} is on channels "
+                        f"{', '.join(map(str, ns))}: one channel only."))
+    for eo in EVOUTS:
+        if pins_of(cfg, eo) and ev_user_channel(cfg, f"EVSYS{eo.upper()}") is None:
+            out.append(("warning", f"{eo.upper()}: the pin is set, but no event channel "
+                        "drives it (user EVSYS" + eo.upper() + ")."))
+    # OPAMP
+    for o in OPS:
+        if not (has(cfg, o) and used(cfg, o)):
+            continue
+        for p_, fid in needed_pins(cfg, o).items():
+            if pins[p_]["func"] != fid:
+                out.append(("error", f"{o.upper()}: needs {p_} as {FUNCS[fid][1]}."))
     if used(cfg, "adc"):
         if cfg["adc"]["ref"] == "vrefa" and not func_pins(cfg, "vrefa"):
             out.append(("error", "ADC: the reference VREFA needs its pin "
@@ -981,8 +1379,12 @@ def _route_lines(cfg, inst, ind="    "):
     if inst.startswith("TCB"):
         op = f"|= PORTMUX_{inst}_bm" if route == "ALT1" else f"&= (uint8_t)~PORTMUX_{inst}_bm"
         return [f"{ind}PORTMUX.{reg} {op};   /* {inst}: route {route} */"]
-    return [f"{ind}PORTMUX.{reg} = (PORTMUX.{reg} & (uint8_t)~PORTMUX_{inst}_gm) | "
-            f"PORTMUX_{inst}_{route}_gc;"]
+    return [f"{ind}PORTMUX.{reg} = (PORTMUX.{reg} & (uint8_t)~PORTMUX_{inst}_"
+            f"{dd.ROUTE_MASK[inst]}) | PORTMUX_{inst}_{route}_gc;"]
+
+
+def has_route(cfg, per):
+    return per in cfg["routes"]
 
 
 def _dirset(pins, ind="    "):
@@ -1051,14 +1453,15 @@ class _Gen:
             cc += ["    /* the 32.768 kHz crystal at XTAL32K1 / XTAL32K2 */",
                    "    _PROTECTED_WRITE(CLKCTRL.XOSC32KCTRLA, CLKCTRL_CSUT_1K_gc | "
                    "CLKCTRL_ENABLE_bm);"]
-        if src == "oschf":
+        tcd_oschf = any(has(c, t) and used(c, t) and c[t]["clock"] == "oschf" for t in TCDS)
+        if src == "oschf" or tcd_oschf:
             fr = s["oschf"] // 1_000_000
             bits = [f"CLKCTRL_FRQSEL_{fr}M_gc"] + (["CLKCTRL_AUTOTUNE_bm"] if s["autotune"]
                                                     else [])
             cc += [f"    /* OSCHF at {fr} MHz" + (", tuned to the 32.768 kHz crystal"
                                                    if s["autotune"] else "") + " */",
                    f"    _PROTECTED_WRITE(CLKCTRL.OSCHFCTRLA, {' | '.join(bits)});"]
-        elif src == "xoschf":
+        if src == "xoschf":
             hz = s["xtal_hz"]
             rng = "8M" if hz <= 8_000_000 else "16M" if hz <= 16_000_000 else \
                 "24M" if hz <= 24_000_000 else "32M"
@@ -1134,8 +1537,7 @@ class _Gen:
                         bits.append("PORT_INVEN_bm")
                     if f == "gpio_in" and pc["sense"] != "none":
                         bits.append(ISC[pc["sense"]])
-                elif f in ("ain", "dac", "vrefa", "xtal32k1", "xtal32k2", "xtalhf1",
-                           "xtalhf2"):
+                elif f in ANALOG_FUNCS + ("xtal32k1", "xtal32k2", "xtalhf1", "xtalhf2"):
                     bits.append("PORT_ISC_INPUT_DISABLE_gc")   # analog: no digital input
                 elif f == "unused":
                     if mode == "pullup":
@@ -1365,12 +1767,32 @@ class _Gen:
     # ── timers ──
     def timer(self):
         c = self.c
-        ts = [t for t in TIMERS if has(c, t) and used(c, t)]
+        ts = [t for t in TIMERS + TCDS if has(c, t) and used(c, t)]
         h, cc = [], []
         for t in ts:
             T = t.upper()
             k = c[t]
-            if t.startswith("tca"):
+            if t.startswith("tcd"):
+                h += [f"void {t}_init(void);",
+                      "/* the compare values (0 .. TOP); taken at the end of the cycle */",
+                      f"void {t}_set_compare(uint16_t aset, uint16_t aclr, uint16_t bset, "
+                      "uint16_t bclr);",
+                      "/* duty cycle of WOA (and WOB) in percent, as on the TCD0 page */",
+                      f"void {t}_set_duty(uint8_t a, uint8_t b);",
+                      f"void {t}_start(void);", f"void {t}_stop(void);", ""]
+                cc += self._tcd(t, k)
+            elif t.startswith("tca") and k["mode"] == "split":
+                h += [f"void {t}_init(void);",
+                      "/* split mode: channel 0..2 (low byte timer) and 3..5 (high byte "
+                      "timer), 0 .. 255 */",
+                      f"void {t}_set_compare(uint8_t ch, uint8_t value);",
+                      f"void {t}_set_duty(uint8_t ch, uint8_t percent);",
+                      f"static inline void {t}_start(void) {{ {T}.SPLIT.CTRLA |= "
+                      "TCA_SPLIT_ENABLE_bm; }",
+                      f"static inline void {t}_stop(void) {{ {T}.SPLIT.CTRLA &= "
+                      "(uint8_t)~TCA_SPLIT_ENABLE_bm; }", ""]
+                cc += self._tca_split(t, k)
+            elif t.startswith("tca"):
                 h += [f"void {t}_init(void);",
                       "/* compare channel 0..2 in steps (0 .. PER) or percent */",
                       f"void {t}_set_compare(uint8_t ch, uint16_t value);",
@@ -1395,8 +1817,9 @@ class _Gen:
         hdr = _header("timer.h", "Timers: " + ", ".join(t.upper() for t in ts),
                       ["#include <avr/io.h>", ""] + h)
         out = _head("timer.c", "Timers (TCA: PWM / timer, TCB: 8 bit PWM / periodic "
-                    "interrupt)") + ["#include <avr/io.h>", "#include <avr/interrupt.h>",
-                                     '#include "timer.h"', ""] + _ub("includes", "") + [""]
+                    "interrupt, TCD: PWM)") + \
+            ["#include <avr/io.h>", "#include <avr/interrupt.h>", "#include <avr/xmega.h>",
+             '#include "timer.h"', ""] + _ub("includes", "") + [""]
         out += cc + ["void timer_init(void)", "{"] + [f"    {t}_init();" for t in ts] + \
             ["}", ""] + _ub("functions", "") + [""]
         return hdr, "\n".join(out)
@@ -1404,7 +1827,7 @@ class _Gen:
     def _tca(self, t, k):
         c = self.c
         T = t.upper()
-        fs = funcs_of(c, t)
+        fs = {f: p for f, p in funcs_of(c, t).items() if f[-1] in "012"}  # WO3..5: split
         chans = sorted(int(f[-1]) for f in fs)
         per = k["period"]
         wg = {"pwm": "SINGLESLOPE", "pwm_dual": "DSBOTTOM", "timer": "NORMAL"}[k["mode"]]
@@ -1436,6 +1859,102 @@ class _Gen:
         if k["irq"]:
             cc += [f"ISR({T}_OVF_vect)", "{",
                    f"    {T}.SINGLE.INTFLAGS = TCA_SINGLE_OVF_bm;"] + \
+                _ub(f"{t}_overflow") + ["}", ""]
+        return cc
+
+    def _tca_split(self, t, k):
+        c = self.c
+        T = t.upper()
+        fs = funcs_of(c, t)
+        chans = sorted(int(f[-1]) for f in fs)
+        b = [f"TCA_SPLIT_{'L' if n < 3 else 'H'}CMP{n % 3}EN_bm" for n in chans]
+        cc = [f"void {t}_init(void)", "{"] + _route_lines(c, T) + _dirset(sorted(fs.values())) + \
+            [f"    {T}.SPLIT.CTRLD = TCA_SPLIT_SPLITM_bm;   /* two 8 bit timers */",
+             f"    {T}.SPLIT.LPER = {k['period']};   /* low: {fmt_hz(timer_freq(c, t, self.f))} */",
+             f"    {T}.SPLIT.HPER = {k['hperiod']};   /* high: "
+             f"{fmt_hz(timer_freq(c, t, self.f, True))} */"]
+        for n in chans:
+            per = k["period"] if n < 3 else k["hperiod"]
+            v = round(k["duty"][n] * per / 100)
+            cc.append(f"    {T}.SPLIT.{'L' if n < 3 else 'H'}CMP{n % 3} = {v};   /* "
+                      f"{k['duty'][n]} % at WO{n} ({fs[f'{t}_wo{n}']}) */")
+        cc.append(f"    {T}.SPLIT.CTRLB = {' | '.join(b) if b else '0'};")
+        if k["irq"]:
+            cc.append(f"    {T}.SPLIT.INTCTRL = TCA_SPLIT_LUNF_bm;")
+        cc += [f"    {T}.SPLIT.CTRLA = TCA_SPLIT_CLKSEL_DIV{k['presc']}_gc | "
+               "TCA_SPLIT_ENABLE_bm;"] + _ub(f"{t}_init") + ["}", "",
+               f"void {t}_set_compare(uint8_t ch, uint8_t value)", "{",
+               "    switch (ch) {",
+               f"    case 0: {T}.SPLIT.LCMP0 = value; break;",
+               f"    case 1: {T}.SPLIT.LCMP1 = value; break;",
+               f"    case 2: {T}.SPLIT.LCMP2 = value; break;",
+               f"    case 3: {T}.SPLIT.HCMP0 = value; break;",
+               f"    case 4: {T}.SPLIT.HCMP1 = value; break;",
+               f"    case 5: {T}.SPLIT.HCMP2 = value; break;",
+               "    default: break;", "    }", "}", "",
+               f"void {t}_set_duty(uint8_t ch, uint8_t percent)", "{",
+               f"    uint8_t per = ch < 3 ? {T}.SPLIT.LPER : {T}.SPLIT.HPER;",
+               f"    {t}_set_compare(ch, (uint8_t)((uint16_t)per * percent / 100));", "}", ""]
+        if k["irq"]:
+            cc += [f"ISR({T}_LUNF_vect)", "{",
+                   f"    {T}.SPLIT.INTFLAGS = TCA_SPLIT_LUNF_bm;"] + \
+                _ub(f"{t}_underflow") + ["}", ""]
+        return cc
+
+    def _tcd(self, t, k):
+        c = self.c
+        T = t.upper()
+        fs = funcs_of(c, t)
+        aset, aclr, bset, bclr = tcd_compare(c)
+        en = [f"TCD_CMP{f[-1].upper()}EN_bm" for f in sorted(fs)]
+        hz = timer_freq(c, t, self.f)
+        clk = {"clkper": "CLKPER", "oschf": "OSCHF", "extclk": "EXTCLK"}[k["clock"]]
+        comp = k["outputs"] == "complementary"
+        cc = [f"void {t}_init(void)", "{"] + _route_lines(c, T) + \
+            _dirset(sorted(fs.values())) + \
+            [f"    {T}.CTRLB = TCD_WGMODE_ONERAMP_gc;   /* one ramp: 0 .. CMPBCLR */",
+             f"    {T}.CTRLC = TCD_CMPDSEL_PWMB_gc | TCD_CMPCSEL_PWMA_gc;   /* WOC = WOA, "
+             "WOD = WOB */",
+             f"    {T}.CMPASET = {aset};", f"    {T}.CMPACLR = {aclr};   /* WOA: "
+             f"{k['duty_a']} % */",
+             f"    {T}.CMPBSET = {bset};" + (f"   /* WOB: the rest, dead time {k['dead']} */"
+                                             if comp else f"   /* WOB: {k['duty_b']} % */"),
+             f"    {T}.CMPBCLR = {bclr};   /* TOP: {fmt_hz(hz)} */",
+             f"    _PROTECTED_WRITE({T}.FAULTCTRL, {' | '.join(en) if en else '0'});   "
+             "/* the outputs */"]
+        if k["irq"]:
+            cc.append(f"    {T}.INTCTRL = TCD_OVF_bm;")
+        cc += [f"    while (!({T}.STATUS & TCD_ENRDY_bm))", "        ;",
+               f"    {T}.CTRLA = TCD_CLKSEL_{clk}_gc | TCD_CNTPRES_DIV{k['cntpres']}_gc | "
+               f"TCD_SYNCPRES_DIV{k['syncpres']}_gc | TCD_ENABLE_bm;"] + \
+            _ub(f"{t}_init") + ["}", "",
+               f"void {t}_set_compare(uint16_t aset, uint16_t aclr, uint16_t bset, "
+               "uint16_t bclr)", "{",
+               f"    {T}.CMPASET = aset;", f"    {T}.CMPACLR = aclr;",
+               f"    {T}.CMPBSET = bset;", f"    {T}.CMPBCLR = bclr;",
+               f"    while (!({T}.STATUS & TCD_CMDRDY_bm))", "        ;",
+               f"    {T}.CTRLE = TCD_SYNCEOC_bm;   /* the new values at the end of the "
+               "cycle */", "}", "",
+               f"void {t}_set_duty(uint8_t a, uint8_t b)", "{",
+               f"    uint16_t top = {T}.CMPBCLR;",
+               "    uint16_t na = (uint16_t)(((uint32_t)top + 1) * a / 100);"]
+        if comp:
+            dt = int(k["dead"])
+            cc += ["    (void)b;                         /* WOB: the rest of the period */",
+                   f"    if (na < {dt + 1})", f"        na = {dt + 1};",
+                   f"    if (na > top - {dt})", f"        na = top - {dt};",
+                   f"    {t}_set_compare({dt}, na, na + {dt}, top);", "}", ""]
+        else:
+            cc += ["    uint16_t nb = (uint16_t)(((uint32_t)top + 1) * b / 100);",
+                   "    if (na > top)", "        na = top;",
+                   "    if (nb > top)", "        nb = top;",
+                   f"    {t}_set_compare(0, na, top - nb, top);", "}", ""]
+        cc += [f"void {t}_start(void)", "{", f"    while (!({T}.STATUS & TCD_ENRDY_bm))",
+               "        ;", f"    {T}.CTRLA |= TCD_ENABLE_bm;", "}", "",
+               f"void {t}_stop(void)", "{", f"    {T}.CTRLA &= (uint8_t)~TCD_ENABLE_bm;", "}",
+               ""]
+        if k["irq"]:
+            cc += [f"ISR({T}_OVF_vect)", "{", f"    {T}.INTFLAGS = TCD_OVF_bm;"] + \
                 _ub(f"{t}_overflow") + ["}", ""]
         return cc
 
@@ -1518,7 +2037,8 @@ class _Gen:
             ["void dac_init(void)", "{",
              f"    VREF.DAC0REF = VREF_REFSEL_{REF_GC[c['dac']['ref']]}_gc;",
              "    DAC0.DATA = 0;",
-             "    DAC0.CTRLA = DAC_OUTEN_bm | DAC_ENABLE_bm;"] + _ub("init") + \
+             "    DAC0.CTRLA = " + ("DAC_OUTEN_bm | " if func_pins(c, "dac") else "") +
+             "DAC_ENABLE_bm;"] + _ub("init") + \
             ["}", "", "void dac_write(uint16_t value)", "{",
              "    DAC0.DATA = (uint16_t)((value & 0x3FF) << 6);   /* left adjusted */", "}", ""] + \
             _ub("functions", "") + [""]
@@ -1544,6 +2064,204 @@ class _Gen:
             cc += ["ISR(RTC_PIT_vect)", "{", "    RTC.PITINTFLAGS = RTC_PI_bm;"] + \
                 _ub("rtc_pit") + ["}", ""]
         cc += _ub("functions", "") + [""]
+        return hdr, "\n".join(cc)
+
+    # ── analog comparators ──
+    def ac(self):
+        c = self.c
+        acs = [a for a in ACS if has(c, a) and used(c, a)]
+        mode = {"both": "BOTHEDGE", "rising": "POSEDGE", "falling": "NEGEDGE"}
+        h = ["void ac_init(void);"]
+        for a in acs:
+            A = a.upper()
+            h += [f"/* {A}: 1 when the positive input is above the negative one */",
+                  f"static inline uint8_t {a}_state(void) {{ return ({A}.STATUS & "
+                  "AC_CMPSTATE_bm) != 0; }"]
+        hdr = _header("ac.h", "Analog comparators: " + ", ".join(a.upper() for a in acs), h)
+        cc = _head("ac.c", "Analog comparators") + \
+            ["#include <avr/io.h>", "#include <avr/interrupt.h>", '#include "ac.h"', ""] + \
+            _ub("includes", "") + ["", "void ac_init(void)", "{"]
+        if any(c[a]["neg"] == "DACREF" for a in acs):
+            cc.append(f"    VREF.ACREF = VREF_REFSEL_{REF_GC[c['acref']['ref']]}_gc;   /* the "
+                      "reference of DACREF */")
+        isr = []
+        for a in acs:
+            k = c[a]
+            A = a.upper()
+            outs = pins_of(c, a)
+            mux = (["AC_INVERT_bm"] if k["invert"] else []) + \
+                [f"AC_MUXPOS_{k['pos']}_gc", f"AC_MUXNEG_{k['neg']}_gc"]
+            cc += [f"    /* {A}: {k['pos']} - {k['neg']} */"]
+            if outs:
+                cc += _route_lines(c, A) + _dirset(outs)
+            cc.append(f"    {A}.MUXCTRL = {' | '.join(mux)};")
+            if k["neg"] == "DACREF":
+                cc.append(f"    {A}.DACREF = {min(255, ac_dacref(c, a))};   /* "
+                          f"{k['dacref_mv']} mV */")
+            if k["irq"] != "none":
+                cc.append(f"    {A}.INTCTRL = AC_INTMODE_NORMAL_{mode[k['irq']]}_gc | "
+                          "AC_CMP_bm;")
+                isr += [f"ISR({A}_AC_vect)", "{", f"    {A}.STATUS = AC_CMPIF_bm;"] + \
+                    _ub(a) + ["}", ""]
+            cc.append(f"    {A}.CTRLA = AC_HYSMODE_{k['hyst']}_gc" +
+                      (" | AC_OUTEN_bm" if outs else "") + " | AC_ENABLE_bm;")
+        cc += _ub("init") + ["}", ""] + isr + _ub("functions", "") + [""]
+        return hdr, "\n".join(cc)
+
+    # ── zero-cross detectors ──
+    def zcd(self):
+        c = self.c
+        zs = [z for z in ZCDS if has(c, z) and used(c, z)]
+        h = ["void zcd_init(void);"]
+        for z in zs:
+            h.append(f"static inline uint8_t {z}_state(void) {{ return ({z.upper()}.STATUS & "
+                     "ZCD_STATE_bm) != 0; }")
+        hdr = _header("zcd.h", "Zero-cross detectors: " + ", ".join(z.upper() for z in zs), h)
+        cc = _head("zcd.c", "Zero-cross detectors (the input through a resistor, see the "
+                   "data sheet)") + \
+            ["#include <avr/io.h>", "#include <avr/interrupt.h>", '#include "zcd.h"', ""] + \
+            _ub("includes", "") + ["", "void zcd_init(void)", "{"]
+        isr = []
+        for z in zs:
+            k = c[z]
+            Z = z.upper()
+            outs = pins_of(c, z)
+            outs = [p for p in outs if c["pins"][p]["func"] == f"{z}_out"]
+            if outs:
+                cc += _route_lines(c, Z) + _dirset(outs)
+            if k["irq"] != "none":
+                cc.append(f"    {Z}.INTCTRL = ZCD_INTMODE_{k['irq'].upper()}_gc;")
+                isr += [f"ISR({Z}_ZCD_vect)", "{", f"    {Z}.STATUS = ZCD_CROSSIF_bm;"] + \
+                    _ub(z) + ["}", ""]
+            cc.append(f"    {Z}.CTRLA = " + " | ".join(
+                (["ZCD_OUTEN_bm"] if outs else []) + (["ZCD_INVERT_bm"] if k["invert"]
+                                                       else []) + ["ZCD_ENABLE_bm"]) + ";")
+        cc += _ub("init") + ["}", ""] + isr + _ub("functions", "") + [""]
+        return hdr, "\n".join(cc)
+
+    # ── configurable custom logic ──
+    def ccl(self):
+        c = self.c
+        luts = [x for x in LUTS if has(c, x) and used(c, x)]
+        n_lut = len([x for x in LUTS if has(c, x)])
+        h = ["void ccl_init(void);",
+             "static inline void ccl_enable(void) { CCL.CTRLA |= CCL_ENABLE_bm; }",
+             "static inline void ccl_disable(void) { CCL.CTRLA &= (uint8_t)~CCL_ENABLE_bm; }"]
+        hdr = _header("ccl.h", "Custom logic: " + ", ".join(x.upper() for x in luts), h)
+        cc = _head("ccl.c", "Configurable custom logic (CCL)") + \
+            ["#include <avr/io.h>", "#include <avr/interrupt.h>", '#include "ccl.h"', ""] + \
+            _ub("includes", "") + ["", "void ccl_init(void)", "{",
+                                   "    CCL.CTRLA = 0;                   /* configured "
+                                   "while off */"]
+        ints = {}
+        for x in luts:
+            k = c[x]
+            n = int(x[3])
+            outs = [p for p in pins_of(c, x) if c["pins"][p]["func"] == f"{x}_out"]
+            if outs:
+                cc += _route_lines(c, x.upper()) + _dirset(outs)
+            cc += [f"    /* {x.upper()}: " + ", ".join(f"in{i} {v}" for i, v in
+                                                       enumerate(k["in"])) + " */",
+                   f"    CCL.LUT{n}CTRLB = CCL_INSEL0_{k['in'][0]}_gc | "
+                   f"CCL_INSEL1_{k['in'][1]}_gc;",
+                   f"    CCL.LUT{n}CTRLC = CCL_INSEL2_{k['in'][2]}_gc;",
+                   f"    CCL.TRUTH{n} = 0x{int(k['truth']) & 0xFF:02X};"]
+            if k["irq"] != "none":
+                ints[n] = k["irq"].upper()
+        for i in range(n_lut // 2):
+            seq = c["ccl"]["seq"][i]
+            if seq != "DISABLE" and any(f"lut{2 * i + j}" in luts for j in (0, 1)):
+                cc.append(f"    CCL.SEQCTRL{i} = CCL_SEQSEL_{seq}_gc;   /* LUT{2 * i} / "
+                          f"LUT{2 * i + 1} */")
+        for reg, rng in (("INTCTRL0", range(0, 4)), ("INTCTRL1", range(4, 6))):
+            b = [f"CCL_INTMODE{n}_{ints[n]}_gc" for n in rng if n in ints]
+            if b:
+                cc.append(f"    CCL.{reg} = {' | '.join(b)};")
+        for x in luts:
+            k = c[x]
+            n = int(x[3])
+            outs = [p for p in pins_of(c, x) if c["pins"][p]["func"] == f"{x}_out"]
+            a = [f"CCL_CLKSRC_{k['clock']}_gc", f"CCL_FILTSEL_{k['filter']}_gc"] + \
+                (["CCL_EDGEDET_EN_gc"] if k["edge"] else []) + \
+                (["CCL_OUTEN_bm"] if outs else []) + ["CCL_ENABLE_bm"]
+            cc.append(f"    CCL.LUT{n}CTRLA = {' | '.join(a)};")
+        cc += ["    CCL.CTRLA = CCL_ENABLE_bm;"] + _ub("init") + ["}", ""]
+        if ints:
+            cc += ["ISR(CCL_CCL_vect)", "{", "    uint8_t flags = CCL.INTFLAGS;",
+                   "    CCL.INTFLAGS = flags;"]
+            for n in sorted(ints):
+                cc += [f"    if (flags & CCL_INT_{n}_bm) {{"] + _ub(f"lut{n}", "        ") + \
+                    ["    }"]
+            cc += ["}", ""]
+        cc += _ub("functions", "") + [""]
+        return hdr, "\n".join(cc)
+
+    # ── event system ──
+    def evsys(self):
+        c = self.c
+        chans = evsys_used(c)
+        nch = ev_channels(c)
+        h = ["void evsys_init(void);",
+             "/* a software event on channel ch (0 .. " + f"{nch - 1}) */",
+             "static inline void evsys_trigger(uint8_t ch)", "{"]
+        if nch > 8:
+            h += ["    if (ch < 8)", "        EVSYS.SWEVENTA = (uint8_t)(1 << ch);", "    else",
+                  "        EVSYS.SWEVENTB = (uint8_t)(1 << (ch - 8));", "}"]
+        else:
+            h += ["    EVSYS.SWEVENTA = (uint8_t)(1 << ch);", "}"]
+        hdr = _header("evsys.h", "Event system: " + ", ".join(
+            f"channel {n}" for n, _, _ in chans), h)
+        cc = _head("evsys.c", "Event system: generators, users, event outputs",
+                   ("The users' own settings (e.g. TCA0.EVCTRL, ADC0.EVCTRL) are set in "
+                    "their user code.",)) + \
+            ["#include <avr/io.h>", '#include "evsys.h"', ""] + _ub("includes", "") + \
+            ["", "void evsys_init(void)", "{"]
+        for eo in EVOUTS:
+            ps = pins_of(c, eo)
+            if ps and has_route(c, eo):
+                cc += _route_lines(c, eo.upper()) + _dirset(ps)
+        for n, gen, users in chans:
+            if gen != "OFF":
+                cc.append(f"    EVSYS.CHANNEL{n} = EVSYS_CHANNEL{n}_{gen}_gc;")
+            for u in users:
+                cc.append(f"    EVSYS.USER{u} = EVSYS_USER_CHANNEL{n}_gc;")
+        cc += _ub("init") + ["}", ""] + _ub("functions", "") + [""]
+        return hdr, "\n".join(cc)
+
+    # ── OPAMP (AVR DB) ──
+    def opamp(self):
+        c = self.c
+        ops = [o for o in OPS if has(c, o) and used(c, o)]
+        h = ["void opamp_init(void);"]
+        hdr = _header("opamp.h", "Op amps: " + ", ".join(o.upper() for o in ops), h)
+        tb = min(127, max(0, -(-self.f // 1_000_000) - 1))
+        cc = _head("opamp.c", "Op amps (OPAMP)") + \
+            ["#include <avr/io.h>", '#include "opamp.h"', ""] + _ub("includes", "") + \
+            ["", "void opamp_init(void)", "{",
+             f"    OPAMP.TIMEBASE = {tb};   /* clock cycles in 1 us, minus 1 */"]
+        for o in ops:
+            k = c[o]
+            n = int(o[2])
+            P = f"OPAMP_OP{n}"
+            pos = {"inp": "INP", "dac": "DAC", "vdddiv2": "VDDDIV2", "gnd": "GND"}[k["pos"]]
+            if k["mode"] == "pga":
+                neg = "WIP"
+                res = [f"{P}RESMUX_MUXBOT_GND_gc", f"{P}RESMUX_MUXWIP_WIP{int(k['gain'])}_gc",
+                       f"{P}RESMUX_MUXTOP_OUT_gc"]
+                what = f"non-inverting, gain {OP_GAINS[int(k['gain'])]:.3g}"
+            else:
+                neg = "OUT" if k["mode"] == "follower" else "INN"
+                res = [f"{P}RESMUX_MUXBOT_OFF_gc", f"{P}RESMUX_MUXTOP_OFF_gc"]
+                what = "follower" if k["mode"] == "follower" else "external feedback"
+            cc += [f"    /* OP{n}: {what}, + from {dict(OP_POS)[k['pos']]} */",
+                   f"    OPAMP.OP{n}INMUX = {P}INMUX_MUXPOS_{pos}_gc | {P}INMUX_MUXNEG_{neg}_gc;",
+                   f"    OPAMP.OP{n}RESMUX = {' | '.join(res)};",
+                   f"    OPAMP.OP{n}SETTLE = 0x7F;            /* up to 127 us to settle */",
+                   f"    OPAMP.OP{n}CTRLA = {P}CTRLA_OUTMODE_NORMAL_gc | OPAMP_ALWAYSON_bm;"]
+        cc.append("    OPAMP.CTRLA = OPAMP_ENABLE_bm;")
+        for o in ops:
+            cc += [f"    while (!(OPAMP.OP{o[2]}STATUS & OPAMP_SETTLED_bm))", "        ;"]
+        cc += _ub("init") + ["}", ""] + _ub("functions", "") + [""]
         return hdr, "\n".join(cc)
 
     # ── main.c ──

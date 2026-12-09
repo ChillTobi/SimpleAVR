@@ -15,11 +15,16 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QGridLayout, QLabel, QComboBo
 import simpleavr_codegen_dx as dx
 from simpleavr_codegen_ui import CodeGenWindow, Page, FIELD_W, swatch
 
-_COL = {"usart": "uart", "spi": "spi", "twi": "i2c", "tca": "timer", "tcb": "timer"}
+_COL = {"usart": "uart", "spi": "spi", "twi": "i2c", "tca": "timer", "tcb": "timer",
+        "tcd": "timer", "ac": "analog", "zcd": "analog", "op": "analog", "lut": "logic"}
 PAGES = ((("pin", "Pin", None), ("system", "System", "#a0a0a0")) +
          tuple((i, i.upper(), _COL[i.rstrip("0123456789")]) for i in
-               dx.USARTS + dx.SPIS + dx.TWIS + dx.TIMERS) +
-         (("adc", "ADC", "analog"), ("dac", "DAC", "analog"), ("rtc", "RTC", "clock"),
+               dx.USARTS + dx.SPIS + dx.TWIS + dx.TIMERS + dx.TCDS) +
+         (("adc", "ADC", "analog"), ("dac", "DAC", "analog")) +
+         tuple((i, i.upper(), _COL[i.rstrip("0123456789")]) for i in dx.ACS + dx.ZCDS) +
+         tuple((i, i.upper(), "analog") for i in dx.OPS) +
+         tuple((i, i.upper(), "logic") for i in dx.LUTS) +
+         (("evsys", "Events", "event"), ("rtc", "RTC", "clock"),
           ("code", "Code preview", None)))
 
 
@@ -118,7 +123,7 @@ class DxCodeGenWindow(CodeGenWindow):
             self.nav.item(i).setHidden(not self.page_shown(self.cfg, key))
         if self.nav.currentItem() is not None and self.nav.currentItem().isHidden():
             self.nav.setCurrentRow(1)
-        self.legend.set_entries(dx.LEGEND)
+        self.legend.set_entries(dx.LEGEND, dx.KIND_COLORS)
         self.dev_info.setText(dx.device_text(self.cfg))
 
     def _target_changed(self, _i):
@@ -305,6 +310,10 @@ class DxCodeGenWindow(CodeGenWindow):
                          f"(PORTMUX). The {inst.upper()} page has its settings.")
         elif f in dx.CLOCK_FUNCS:
             notes.append("A clock pin: the System page sets it.")
+        elif f == "ac_in":
+            notes.append("An analog comparator input: the AC pages choose it.")
+        elif dx.FUNCS[f][3] in dict((k, 1) for k, _, _ in self.PAGES):
+            notes.append(f"The {dx.FUNCS[f][3].upper()} page has its settings.")
         self.pin_note.setText("\n".join(notes))
 
     # ── helpers of the pages ──
@@ -318,8 +327,9 @@ class DxCodeGenWindow(CodeGenWindow):
             self.status.setText(f"{per.upper()} route {r}" + (
                 " - pins: " + ", ".join(sorted(changed)) if changed else "") + (
                 "; busy, not taken: " + ", ".join(busy) if busy else ""))
-        p.combo("Pins (PORTMUX route)", None, None, opts, get=lambda c: c["routes"].get(per),
-                put=put, en=lambda c: dx.has(c, per))
+        p.combo("Pins (PORTMUX route)" if not per.startswith("evout") else "Route", None,
+                None, opts, get=lambda c: c["routes"].get(per), put=put,
+                en=lambda c: per in c["routes"], vis=lambda c: per in c["routes"])
 
     # ── pages ──
     def _page_system(self):
@@ -476,26 +486,34 @@ class DxCodeGenWindow(CodeGenWindow):
         p.check(f"Use {T}", d, None, get=g, put=s)
         on = lambda c: dx.used(c, t)                    # noqa: E731
         self._route_combo(p, t)
-        p.combo("Mode", d, "mode", list(dx.timer_modes(t)), en=on)
+        def put_mode(c, v):
+            c[t]["mode"] = v
+            if c[t]["period"] > dx.timer_max(c, t):
+                c[t]["period"] = dx.timer_max(c, t)
+        p.combo("Mode", d, "mode", list(dx.timer_modes(t)), en=on, put=put_mode)
         if tca:
             p.combo("Prescaler", d, "presc", [(k, f"clock / {k}") for k in dx.TCA_PRESC],
                     en=on)
         else:
             p.combo("Clock", d, "clock", [(k, txt) for k, txt, _ in dx.TCB_CLOCKS], en=on)
-        p.spin("Period (TOP)", d, "period", 1, lambda c: dx.timer_max(c, t), en=on,
-               group=True)
-        p.edit_combo("Frequency (fits prescaler and period)", lambda c: _FreqProxy(self, t),
+        split = lambda c: tca and c[t]["mode"] == "split"     # noqa: E731
+        p.spin(lambda c: "Period of WO0..2 (LPER)" if split(c) else "Period (TOP)", d,
+               "period", 1, lambda c: dx.timer_max(c, t), en=on, group=True)
+        if tca:
+            p.spin("Period of WO3..5 (HPER)", d, "hperiod", 1, 255, en=on, vis=split)
+        p.edit_combo("Frequency (sets the period)", lambda c: _FreqProxy(self, t),
                      "freq", (50, 100, 500, 1000, 5000, 10000, 20000, 50000, 100000), " Hz",
                      en=on)
         if tca:
-            for ch in range(3):
+            for ch in range(6):
                 def get(c, ch=ch):
                     return c[t]["duty"][ch]
 
                 def put(c, v, ch=ch):
                     c[t]["duty"][ch] = v
                 p.spin(f"Duty cycle WO{ch} at the start", d, None, 0, 100, " %", get=get,
-                       put=put, en=lambda c: on(c) and c[t]["mode"] != "timer")
+                       put=put, en=lambda c: on(c) and c[t]["mode"] != "timer",
+                       vis=None if ch < 3 else split)
         else:
             p.spin("Duty cycle at the start", d, "duty", 0, 100, " %",
                    en=lambda c: on(c) and c[t]["mode"] == "pwm8")
@@ -507,6 +525,13 @@ class DxCodeGenWindow(CodeGenWindow):
             hz = dx.timer_freq(c, t, self.f_cpu)
             outs = ", ".join(f"{dx.FUNCS[f][1].split()[-1]} {p_}"
                              for f, p_ in sorted(dx.funcs_of(c, t).items()))
+            if split(c):
+                return (f"Low {dx.fmt_hz(hz)}, high "
+                        f"{dx.fmt_hz(dx.timer_freq(c, t, self.f_cpu, True))}. " +
+                        (f"Outputs: {outs}. " if outs else "") +
+                        f"{t}_set_duty(0 .. 5, %), {t}_start() / {t}_stop()" +
+                        (f"; the interrupt runs the user code {t}_underflow."
+                         if c[t]["irq"] else "."))
             return (f"{dx.fmt_hz(hz)}, one step {dx.fmt_hz(dx.timer_clock(c, t, self.f_cpu))}. "
                     + (f"Outputs: {outs}. " if outs else "") +
                     f"{t}_set_duty(), " + (f"{t}_set_period(), " if tca else "") +
@@ -514,6 +539,259 @@ class DxCodeGenWindow(CodeGenWindow):
                     (f"; the interrupt runs the user code {t}_"
                      f"{'overflow' if tca else 'period'}." if c[t]["irq"] else "."))
         p.info(info)
+        return p
+
+    def _claim_put(self, per, key):
+        """put of a setting that changes the pins a peripheral needs."""
+        def put(c, v):
+            c[per][key] = v
+            if c[per]["on"]:
+                changed, busy = dx.claim(c, per)
+                self.status.setText(f"{per.upper()}" + (
+                    " - pins: " + ", ".join(sorted(changed)) if changed else "") + (
+                    "; busy, not taken: " + ", ".join(busy) if busy else ""))
+        return put
+
+    def _tcd_page(self, t):
+        T = t.upper()
+        p = Page(self, T, f"timer.c / timer.h: {T}, 12 bit PWM in one ramp mode: WOA and "
+                 "WOB (WOC follows WOA, WOD follows WOB). Give the pins the output function "
+                 "or choose the route here.")
+        d = lambda c: c[t]                              # noqa: E731
+        g, s = self._use(t)
+        p.check(f"Use {T}", d, None, get=g, put=s)
+        on = lambda c: dx.used(c, t)                    # noqa: E731
+        self._route_combo(p, t)
+        p.combo("Clock", d, "clock", list(dx.TCD_CLOCKS), en=on)
+
+        def get_presc(c):
+            return f"{c[t]['cntpres']}x{c[t]['syncpres']}"
+
+        def put_presc(c, v):
+            a, b = v.split("x")
+            c[t]["cntpres"], c[t]["syncpres"] = int(a), int(b)
+        p.combo("Prescaler", d, None, [(f"{a}x{b}", f"/ {n} (counter {a}, sync {b})")
+                                       for n, a, b in dx.TCD_PRESC],
+                get=get_presc, put=put_presc, en=on)
+        p.spin("Period (CMPBCLR)", d, "period", 1, 4095, en=on, group=True)
+        p.edit_combo("Frequency (sets the period)", lambda c: _FreqProxy(self, t),
+                     "freq", (1000, 10000, 20000, 50000, 100000, 200000, 500000), " Hz", en=on)
+        p.combo("Outputs", d, "outputs",
+                [("independent", "Independent"),
+                 ("complementary", "Complementary, dead time")], en=on,
+                tip="Independent: WOA high from the start of the period, WOB high at its "
+                    "end. Complementary: WOA, dead time, WOB, dead time.")
+        p.spin("Duty cycle WOA", d, "duty_a", 0, 100, " %", en=on)
+        p.spin("Duty cycle WOB", d, "duty_b", 0, 100, " %", en=on,
+               vis=lambda c: c[t]["outputs"] == "independent")
+        p.spin("Dead time", d, "dead", 0, 255, " counts", en=on,
+               vis=lambda c: c[t]["outputs"] == "complementary")
+        p.check("Interrupt each period (overflow)", d, "irq", en=on)
+
+        def info(c):
+            if not on(c):
+                return ""
+            hz = dx.timer_freq(c, t, self.f_cpu)
+            step = dx.timer_clock(c, t, self.f_cpu)
+            a, b, cc, dd_ = dx.tcd_compare(c)
+            return (f"{dx.fmt_hz(hz)}, one step {dx.fmt_hz(step)} ({1e9 / step:.4g} ns). "
+                    f"CMPASET {a}, CMPACLR {b}, CMPBSET {cc}, CMPBCLR {dd_}. "
+                    f"{t}_set_duty(a, b), {t}_set_compare(), {t}_start() / {t}_stop().")
+        p.info(info)
+        return p
+
+    def _ac_page(self, a):
+        A = a.upper()
+        p = Page(self, A, lambda c: (
+            f"ac.c / ac.h: analog comparator {A}; {a}_state() is 1 when the positive input "
+            "is above the negative one. Inputs: " + ", ".join(
+                f"{k} {pad}" for k, pad in sorted(dx.dd.AC_IN[c['target']].get(A, {}).items()))
+            + "."))
+        d = lambda c: c[a]                              # noqa: E731
+        g, s = self._use(a)
+        p.check(f"Use {A} (takes the pins of its inputs)", d, None, get=g, put=s)
+        on = lambda c: dx.used(c, a)                    # noqa: E731
+        p.combo("Positive input", d, "pos", lambda c: dx.ac_input_text(c, a, "pos"),
+                put=self._claim_put(a, "pos"), en=on)
+        p.combo("Negative input", d, "neg", lambda c: dx.ac_input_text(c, a, "neg"),
+                put=self._claim_put(a, "neg"), en=on)
+        dac = lambda c: on(c) and c[a]["neg"] == "DACREF"     # noqa: E731
+        p.spin("DACREF voltage", d, "dacref_mv", 0, 4096, " mV", en=dac)
+        p.combo("DACREF reference", lambda c: c["acref"], "ref",
+                [x for x in dx.ADC_REFS if x[0] != "vrefa"], en=dac,
+                tip="VREF.ACREF: the same for all comparators")
+        p.combo("Hysteresis", d, "hyst", list(dx.AC_HYST), en=on)
+        p.check("Inverted output", d, "invert", en=on)
+        p.combo("Interrupt", d, "irq", list(dx.EDGES), en=on)
+        self._route_combo(p, a)
+
+        def info(c):
+            if not on(c):
+                return ""
+            out = []
+            if c[a]["neg"] == "DACREF":
+                n = dx.ac_dacref(c, a)
+                out.append(f"DACREF = {min(n, 255)}: {dx.ref_mv(c, c['acref']['ref']) * min(n, 255) / 256:.0f} mV.")
+            ps = [p_ for p_ in dx.pins_of(c, a)]
+            out.append(f"Output at {', '.join(ps)}." if ps else
+                       "No output pin (give the AC's output pin the function 'output').")
+            if c[a]["irq"] != "none":
+                out.append(f"The interrupt runs the user code {a}.")
+            return " ".join(out)
+        p.info(info)
+        return p
+
+    def _zcd_page(self, z):
+        Z = z.upper()
+        p = Page(self, Z, lambda c: (
+            f"zcd.c / zcd.h: zero-cross detector {Z}, input ZCIN at "
+            f"{dx.dd.ZCD_IN[c['target']].get(Z, '-')}. The AC voltage goes to ZCIN through a "
+            "series resistor that limits the current (see the data sheet); "
+            f"{z}_state() gives the side of zero."))
+        d = lambda c: c[z]                              # noqa: E731
+        g, s = self._use(z)
+        p.check(f"Use {Z} (takes ZCIN)", d, None, get=g, put=s)
+        on = lambda c: dx.used(c, z)                    # noqa: E731
+        p.check("Inverted output", d, "invert", en=on)
+        p.combo("Interrupt", d, "irq", list(dx.EDGES), en=on)
+        self._route_combo(p, z)
+        return p
+
+    def _op_page(self, o):
+        O = o.upper()
+        p = Page(self, f"OPAMP {O}", lambda c: (
+            f"opamp.c / opamp.h: op amp {O} of the AVR DB, pins " + ", ".join(
+                f"{k} {pad}" for k, pad in sorted(dx.dd.OPAMP_PINS[c['target']].get(O, {})
+                                                  .items())) +
+            ". The output is an ADC input too (ADC_CH_" + O + "_OUT)."))
+        d = lambda c: c[o]                              # noqa: E731
+        g, s = self._use(o)
+        p.check(f"Use {O} (takes its pins)", d, None, get=g, put=s)
+        on = lambda c: dx.used(c, o)                    # noqa: E731
+        p.combo("Circuit", d, "mode", list(dx.OP_MODES), put=self._claim_put(o, "mode"),
+                en=on)
+        p.combo("Positive input", d, "pos", list(dx.OP_POS), put=self._claim_put(o, "pos"),
+                en=on)
+        p.combo("Gain", d, "gain", [(i, f"{g_:.3g} (R2/R1 = {r2}/{r1})") for i, (g_, (r1, r2))
+                                    in enumerate(zip(dx.OP_GAINS, dx.OP_LADDER))],
+                en=on, vis=lambda c: c[o]["mode"] == "pga")
+        p.info(lambda c: "" if not on(c) else
+               "Needs: " + ", ".join(f"{p_} ({dx.FUNCS[f][1]})" for p_, f in
+                                     sorted(dx.needed_pins(c, o).items())) + "." +
+               (" The DAC is switched on as the input." if c[o]["pos"] == "dac" else ""))
+        return p
+
+    TRUTH_PRESETS = (("and", "AND"), ("or", "OR"), ("xor", "XOR"), ("nand", "NAND"),
+                     ("nor", "NOR"), ("xnor", "XNOR"), ("buf0", "IN0"), ("not0", "NOT IN0"),
+                     ("mux", "IN2 ? IN1 : IN0"))
+
+    @staticmethod
+    def truth_of(preset, ins):
+        """The TRUTH byte of a preset; masked inputs do not count."""
+        act = [n for n in range(3) if ins[n] != "MASK"] or [0]
+        t = 0
+        for i in range(8):
+            b = [(i >> n) & 1 for n in range(3)]
+            v = [b[n] for n in act]
+            r = {"and": all(v), "or": any(v), "xor": sum(v) % 2 == 1,
+                 "nand": not all(v), "nor": not any(v), "xnor": sum(v) % 2 == 0,
+                 "buf0": b[0], "not0": not b[0], "mux": b[1] if b[2] else b[0]}[preset]
+            t |= int(bool(r)) << i
+        return t
+
+    def _lut_page(self, x):
+        X = x.upper()
+        n = int(x[3])
+        p = Page(self, f"CCL {X}", lambda c: (
+            f"ccl.c / ccl.h: look-up table {X}: three inputs, TRUTH gives the output for "
+            "each of the 8 combinations (bit = IN2 IN1 IN0). Pins: " + ", ".join(
+                f"{k} {pad}" for k, pad in sorted(dx.dd.LUT_IN[c['target']].get(X, {}).items()))
+            + "."))
+        d = lambda c: c[x]                              # noqa: E731
+        g, s = self._use(x)
+        p.check(f"Use {X}", d, None, get=g, put=s)
+        on = lambda c: dx.used(c, x)                    # noqa: E731
+        for k in range(3):
+            def get_in(c, k=k):
+                return c[x]["in"][k]
+
+            def put_in(c, v, k=k):
+                c[x]["in"][k] = v
+                if c[x]["on"]:
+                    dx.claim(c, x)
+            p.combo(f"Input {k}", d, None, lambda c, k=k: dx.ccl_sources(c["target"], k, x),
+                    get=get_in, put=put_in, en=on)
+
+        def put_preset(c, v):
+            if v:
+                c[x]["truth"] = self.truth_of(v, c[x]["in"])
+        p.combo("Function (sets TRUTH)", d, None, [("", "-")] + list(self.TRUTH_PRESETS),
+                get=lambda c: "", put=put_preset, en=on)
+        p.spin("TRUTH", d, "truth", 0, 255, en=on, hexa=True)
+        p.combo("Filter", d, "filter", list(dx.CCL_FILTERS), en=on)
+        p.check("Edge detector (needs a filter)", d, "edge", en=on,
+                tip="A pulse of one clock at each rising edge of the output")
+        p.combo("Clock", d, "clock", list(dx.CCL_CLOCKS), en=on,
+                tip="The clock of the filter, the edge detector and the sequencer")
+        p.combo("Interrupt", d, "irq", list(dx.EDGES), en=on)
+        if n % 2 == 0:
+            def get_seq(c):
+                return c["ccl"]["seq"][n // 2]
+
+            def put_seq(c, v):
+                c["ccl"]["seq"][n // 2] = v
+            p.combo(f"Sequencer LUT{n}/{n + 1}", d, None, list(dx.CCL_SEQS),
+                    get=get_seq, put=put_seq, en=on)
+        self._route_combo(p, x)
+
+        def info(c):
+            if not on(c):
+                return ""
+            t = int(c[x]["truth"])
+            rows = ", ".join(f"{i:03b} → {(t >> i) & 1}" for i in range(8))
+            return (f"TRUTH 0x{t:02X} (IN2 IN1 IN0 → out): {rows}." +
+                    (f" The interrupt runs the user code {x}." if c[x]["irq"] != "none"
+                     else ""))
+        p.info(info)
+        return p
+
+    def _page_evsys(self):
+        p = Page(self, "Event system", lambda c: (
+            f"evsys.c / evsys.h: {dx.ev_channels(c)} channels. A channel takes one "
+            "generator; users read a channel (a user on one channel only). An event "
+            "output EVOUTx needs its pin (route). The users' own settings (TCA0.EVCTRL, "
+            "ADC0.EVCTRL, ...) go into their user code. evsys_trigger(ch): a software "
+            "event."))
+        for n in range(10):
+            vis = lambda c, n=n: n < dx.ev_channels(c)  # noqa: E731
+            p.section(f"Channel {n}", vis=vis)
+
+            def get_gen(c, n=n):
+                return c["evsys"]["ch"][n]["gen"]
+
+            def put_gen(c, v, n=n):
+                c["evsys"]["ch"][n]["gen"] = v
+            p.combo("Generator", None, None,
+                    lambda c, n=n: dx.ev_generators(c["target"], n) if n < dx.ev_channels(c)
+                    else [("OFF", "Off")], get=get_gen, put=put_gen, vis=vis)
+            for k in range(3):
+                def get_u(c, n=n, k=k):
+                    return c["evsys"]["ch"][n]["users"][k]
+
+                def put_u(c, v, n=n, k=k):
+                    c["evsys"]["ch"][n]["users"][k] = v
+                    if v.startswith("EVSYSEVOUT"):          # its pin
+                        eo = "evout" + v[-1].lower()
+                        if eo in c["routes"] and not dx.pins_of(c, eo):
+                            pad = dx.route_pins(c["target"], eo.upper(),
+                                                c["routes"][eo]).get("OUT")
+                            if pad and c["pins"][pad]["func"] == "unused":
+                                dx.assign(c, pad, f"{eo}_out")
+                p.combo(f"User {k + 1}", None, None, lambda c: dx.ev_users(c["target"]),
+                        get=get_u, put=put_u, vis=vis)
+        for eo in dx.EVOUTS:
+            p.section(f"{eo.upper()} pin", vis=lambda c, eo=eo: eo in c["routes"])
+            self._route_combo(p, eo)
         return p
 
     def _page_adc(self):
@@ -575,8 +853,19 @@ def _bind(key):
         return lambda self: self._spi_page(key)
     if key in dx.TWIS:
         return lambda self: self._twi_page(key)
+    if key in dx.TCDS:
+        return lambda self: self._tcd_page(key)
+    if key in dx.ACS:
+        return lambda self: self._ac_page(key)
+    if key in dx.ZCDS:
+        return lambda self: self._zcd_page(key)
+    if key in dx.OPS:
+        return lambda self: self._op_page(key)
+    if key in dx.LUTS:
+        return lambda self: self._lut_page(key)
     return lambda self: self._timer_page(key)
 
 
-for _k in dx.USARTS + dx.SPIS + dx.TWIS + dx.TIMERS:
+for _k in dx.USARTS + dx.SPIS + dx.TWIS + dx.TIMERS + dx.TCDS + dx.ACS + dx.ZCDS + dx.OPS + \
+        dx.LUTS:
     setattr(DxCodeGenWindow, f"_page_{_k}", _bind(_k))

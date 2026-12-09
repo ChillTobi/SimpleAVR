@@ -2614,14 +2614,18 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _codegen_class(device):
-        """The code generator's window class for a device (AVR, AVR DA / DB / DD / DU / EB or
-        SAMD21), or None."""
+        """The code generator's window class for a device (AVR, classic ATmega, AVR DA / DB /
+        DD / DU / EB or SAMD21), or None."""
         import simpleavr_codegen
         import simpleavr_codegen_samd
         import simpleavr_codegen_dx
+        import simpleavr_codegen_mega
         if simpleavr_codegen_dx.supported(device):
             import simpleavr_codegen_dx_ui
             return simpleavr_codegen_dx_ui.DxCodeGenWindow
+        if simpleavr_codegen_mega.supported(device):
+            import simpleavr_codegen_mega_ui
+            return simpleavr_codegen_mega_ui.MegaCodeGenWindow
         if not (simpleavr_codegen.supported(device) or simpleavr_codegen_samd.supported(device)):
             return None
         import simpleavr_codegen_samd_ui
@@ -2632,18 +2636,22 @@ class MainWindow(QMainWindow):
         import simpleavr_codegen
         import simpleavr_codegen_samd
         import simpleavr_codegen_dx
+        import simpleavr_codegen_mega
         return simpleavr_codegen.supported(device) or simpleavr_codegen_samd.supported(device) \
-            or simpleavr_codegen_dx.supported(device)
+            or simpleavr_codegen_dx.supported(device) or simpleavr_codegen_mega.supported(device)
 
     def codegen_panel(self):
         """The code generator (ATmega328P/PB, Arduino Nano, ATmega32U4 / Leonardo,
-        ATtiny25/45/85, ATtiny2313/2313A/4313; AVR DA / DB / DD / DU / EB; ATSAMD21G18A /
+        ATtiny25/45/85, ATtiny2313/2313A/4313; ATmega8 / 16 / 32 / 64 / 128 / 48 / 168 / 324 /
+        644 / 1284 / 2560; AVR DA / DB / DD / DU / EB; ATSAMD21G18A /
         Arduino MKR WiFi 1010, Arduino Zero) in a window of its own."""
         if self.project is None or not self._codegen_knows(self.project.device):
             QMessageBox.information(self, APP_NAME, "The code generator knows the ATmega328P "
                                     "(plain or on an Arduino Nano), the ATmega328PB, the "
                                     "ATmega32U4 (Arduino Leonardo), the ATtiny25/45/85, "
-                                    "the ATtiny2313/2313A/4313, the AVR DA, DB, DD, DU and "
+                                    "the ATtiny2313/2313A/4313, the ATmega8, 16, 32, 64, "
+                                    "128, 48, 168, 324, 644, 1284 and 2560, the AVR DA, DB, "
+                                    "DD, DU and "
                                     "EB families and the ATSAMD21G18A (Arduino MKR WiFi 1010, "
                                     "Arduino Zero) so far.")
             return

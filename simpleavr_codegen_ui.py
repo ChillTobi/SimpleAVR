@@ -1411,7 +1411,8 @@ class CodeGenWindow(QWidget):
         p.section("Clock")
         p.combo("Clock source", d, "clock", self.cg.clock_sources, put=put_clock,
                 en=lambda c: c["target"] not in self.cg.XTAL_BOARDS,
-                tip="ATmega328P: low power crystal up to 16 MHz, full swing up to 20 MHz; "
+                tip="ATmega328P: low power crystal up to 16 MHz, full swing up to 20 MHz "
+                    "(above 10 MHz the chip needs more than 2.7 V, 20 MHz a 5 V supply); "
                     "ATmega328PB and the ATtinies: one crystal oscillator up to 20 MHz. A "
                     "crystal takes XTAL1 / XTAL2, an external clock XTAL1. ATtiny25/45/85: "
                     "the PLL gives 16 MHz from the internal RC.")

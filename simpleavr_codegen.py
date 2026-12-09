@@ -1703,9 +1703,16 @@ def check(cfg, f_cpu):
         out.append(("warning", f"The clock is divided by {clock_div(cfg)}, so the oscillator "
                     f"would have to give {fmt_hz(osc)}: switch CKDIV8 off (Fuses) or change "
                     "the clock prescaler."))
-    elif fz["clock"] == "xtal_lp" and osc > 16_000_000 and fam == "m328" and not is_pb(cfg):
+    elif fz["clock"] == "xtal_lp" and osc > 16_000_000 and fam == "m328" and not is_pb(cfg) \
+            and tg not in XTAL_BOARDS:          # the boards' crystal is fixed (16 MHz)
         out.append(("warning", "Fuses: a crystal above 16 MHz needs the full swing "
                     "oscillator."))
+    if fam == "m328" and tg not in BOARDS and f_cpu > 10_000_000 and fz["bod"] != "4.3":
+        # speed grades: 10 MHz at 2.7 V, 20 MHz at 4.5 V, linear between them
+        out.append(("warning", f"{fmt_hz(f_cpu)} needs a supply of at least "
+                    f"{2.7 + (f_cpu - 10_000_000) * 1.8 / 10_000_000:.1f} V (speed grades: "
+                    "10 MHz at 2.7 V, 20 MHz at 4.5 V). For a 5 V supply set the brown-out "
+                    "detection to 4.3 V (Fuses)."))
     if f_cpu > DEVICES[device_of(tg)][1]:
         out.append(("warning", f"The {device_name(cfg)} runs at "
                     f"{DEVICES[device_of(tg)][1] // 1_000_000} MHz at the most."))

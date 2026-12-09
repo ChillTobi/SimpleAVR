@@ -2,8 +2,9 @@
 48 / 168 / 324 / 644 / 1284 / 2560 with their A / P / PA variants): the chip of the
 project's device in the package chosen in the window (DIP-28 / TQFP-32, DIP-40 / TQFP-44,
 TQFP-64, TQFP-100), a click on a pin gives it its function; pages with the system, the
-fuses of the device pack, the USARTs, SPI, TWI, the timers, ADC and analog comparator, a
-preview of the code and Generate. The drawing, the pages and Generate are those of the
+fuses of the device pack, the USARTs (asynchronous or SPI master), SPI, TWI, the timers,
+ADC and analog comparator, the external memory interface, a preview of the code and
+Generate. The drawing, the pages and Generate are those of the
 AVR window (simpleavr_codegen_ui), driven by simpleavr_codegen_mega."""
 
 import os
@@ -22,7 +23,7 @@ PAGES = ((("pin", "Pin", None), ("system", "System", "#a0a0a0"), ("fuses", "Fuse
          (("spi", "SPI", "spi"), ("twi", "TWI (I2C)", "i2c")) +
          tuple((f"timer{n}", f"Timer{n}", "timer") for n in range(6)) +
          (("adc", "ADC", "analog"), ("ac", "Comparator", "analog"),
-          ("code", "Code preview", None)))
+          ("xmem", "External memory", "xmem"), ("code", "Code preview", None)))
 
 # texts of the one-bit fuses (programmed = checked)
 FUSE_CHECKS = (
@@ -69,7 +70,7 @@ class MegaCodeGenWindow(CodeGenWindow):
 
     @staticmethod
     def page_shown(cfg, key):
-        if key.startswith(("usart", "timer")):
+        if key.startswith(("usart", "timer")) or key == "xmem":
             return mg.has(cfg, key)
         return True
 
@@ -388,6 +389,19 @@ class MegaCodeGenWindow(CodeGenWindow):
         p.combo("Watchdog", d, "wdt", [("off", "Off"), ("on", "Reset")])
         p.combo("Time-out", d, "wdt_period", mg.wdt_periods,
                 en=lambda c: c["system"]["wdt"] != "off")
+        p.section("Sleep and power")
+        p.combo("Sleep mode (system_sleep())", d, "sleep", mg.sleep_modes)
+        p.check("Brown-out detection off in sleep", d, "sleep_bod",
+                vis=lambda c: mg.has_bit(c, "BODS"),
+                tip="Saves about 20 uA in power-down; the brown-out detection is on again "
+                "when the CPU wakes up")
+        p.check("Unused parts off (power reduction)", d, "prr",
+                vis=lambda c: bool(mg.prr_regs(c)),
+                tip="system_init() sets the PRR bits of the parts the code does not use; "
+                "clear a bit before using that part in your own code")
+        p.info(lambda c: "Power reduction: " + (", ".join(
+            mg._Gen(c).prr_bits(mg.modules(c))) or "every part is used") + "."
+            if c["system"]["prr"] and mg.prr_regs(c) else "")
         p.section("Pins and files")
         p.combo("Unused pins", d, "unused", list(mg.UNUSED_MODES))
         p.check("Enable interrupts at the end (sei())", d, "sei")
@@ -539,29 +553,64 @@ class MegaCodeGenWindow(CodeGenWindow):
     def _usart_page(self, u):
         n = u[-1]
         p = Page(self, lambda c: mg.usart_text(c, u), lambda c: (
+            f"{u}.c / {u}.h: {mg.usart_text(c, u)} as SPI master: SCK (XCK) at "
+            f"{mg.func_pin(c, 'xck' + n)}, MOSI (TXD) at {mg.func_pin(c, 'txd' + n)}, MISO "
+            f"(RXD) at {mg.func_pin(c, 'rxd' + n)}." if c[u]["mode"] == "mspim" and
+            mg.has_mspim(c, u) else
             f"{u}.c / {u}.h: {mg.usart_text(c, u)}, asynchronous: RXD at "
             f"{mg.func_pin(c, 'rxd' + n)}, TXD at {mg.func_pin(c, 'txd' + n)}."))
         d = lambda c: c[u]                              # noqa: E731
         g, s = self._use(u)
-        p.check("Use it (takes RXD and TXD)", d, None, get=g, put=s)
+        spi = lambda c: c[u]["mode"] == "mspim" and mg.has_mspim(c, u)   # noqa: E731
+        asy = lambda c: not spi(c)                      # noqa: E731
+        p.check(lambda c: "Use it (takes XCK, TXD and RXD)" if spi(c) else
+                "Use it (takes RXD and TXD)", d, None, get=g, put=s)
         on = lambda c: mg.used(c, u)                    # noqa: E731
         rx = lambda c: on(c) and f"rxd{n}" in mg.funcs_of(c, u)    # noqa: E731
         tx = lambda c: on(c) and f"txd{n}" in mg.funcs_of(c, u)    # noqa: E731
-        p.edit_combo("Baud rate", d, "baud", mg.BAUDS, "", en=on)
-        p.combo("Data bits", d, "bits", [(b, str(b)) for b in (5, 6, 7, 8)], en=on)
+
+        def put_mode(c, v):
+            c[u]["mode"] = v
+            if not mg.used(c, u):
+                return
+            if v == "mspim":
+                ch, busy = mg.claim(c, f"xck{n}")
+                if busy:
+                    self.status.setText("Busy: " + ", ".join(busy))
+            else:
+                mg.release(c, f"xck{n}")
+        p.combo("Mode", d, "mode", list(mg.USART_MODES), put=put_mode,
+                vis=lambda c: mg.has_mspim(c, u))
+        p.edit_combo("Baud rate", d, "baud", mg.BAUDS, "", en=on, vis=asy)
+        p.combo("Data bits", d, "bits", [(b, str(b)) for b in (5, 6, 7, 8)], en=on, vis=asy)
         p.combo("Parity", d, "parity", [("none", "None"), ("even", "Even"), ("odd", "Odd")],
-                en=on)
-        p.combo("Stop bits", d, "stop", [(1, "1"), (2, "2")], en=on)
-        p.check("Receive with interrupt into a buffer", d, "rx_irq", en=rx)
+                en=on, vis=asy)
+        p.combo("Stop bits", d, "stop", [(1, "1"), (2, "2")], en=on, vis=asy)
+        p.check(lambda c: "Receive with interrupt into a buffer" if mg.usart_rx_irq(c, u)
+                else "Receive with interrupt (the start-up code has no vector: polling)",
+                d, "rx_irq", en=lambda c: rx(c) and mg.usart_rx_irq(c, u), vis=asy)
         p.combo("Receive buffer", d, "rx_buf",
                 [(k, f"{k} bytes") for k in (16, 32, 64, 128, 256)],
-                en=lambda c: rx(c) and c[u]["rx_irq"])
-        p.check("Pull-up at RXD", d, "rx_pull", en=rx)
-        p.check("printf() / scanf() through it (stdio)", d, "stdio", en=tx)
+                en=lambda c: rx(c) and c[u]["rx_irq"] and mg.usart_rx_irq(c, u), vis=asy)
+        p.check("Pull-up at RXD", d, "rx_pull", en=rx, vis=asy)
+        p.check("printf() / scanf() through it (stdio)", d, "stdio", en=tx, vis=asy)
+        p.combo("SPI mode", d, "spi_mode", [(0, "0 (CPOL 0, CPHA 0)"), (1, "1 (CPOL 0, CPHA 1)"),
+                                            (2, "2 (CPOL 1, CPHA 0)"), (3, "3 (CPOL 1, CPHA 1)")],
+                en=on, vis=spi)
+        p.combo("Bit order", d, "order", [("msb", "MSB first"), ("lsb", "LSB first")], en=on,
+                vis=spi)
+        p.edit_combo("SCK", d, "sck_hz", mg.MSPIM_SCK, "", en=on, vis=spi)
 
         def info(c):
             if not on(c):
                 return ""
+            if spi(c):
+                r = mg.mspim_ubrr(self.f_cpu, int(c[u]["sck_hz"]))
+                if r is None:
+                    return "This SCK cannot be reached with this clock."
+                return (f"UBRR = {r[0]}: SCK {mg.fmt_hz(r[1])} (at most clock / 2). XCK "
+                        f"{mg.func_pin(c, 'xck' + n)} is SCK, TXD MOSI, RXD MISO; chip "
+                        f"selects are GPIO outputs. {u}_transfer(), {u}_transfer_buf().")
             r = mg.usart_baud(self.f_cpu, int(c[u]["baud"]))
             if r is None:
                 return "This baud rate cannot be reached with this clock."
@@ -665,8 +714,12 @@ class MegaCodeGenWindow(CodeGenWindow):
                 c[t]["async"] = False
         p.check("Clock from a 32.768 kHz crystal at TOSC1 / TOSC2 (asynchronous)", d,
                 "async", put=put_async, en=on, vis=is_async)
-        free_top = lambda c: on(c) and (c[t]["mode"] == "ctc" or (     # noqa: E731
-            mg.timer_bits(c, n) == 16 and c[t]["mode"] in ("fastpwm", "pcpwm")))
+        pwm_ = lambda c: c[t]["mode"] in ("fastpwm", "pcpwm")         # noqa: E731
+        p.check(f"PWM counts to OCR{n}A (OC{n}A toggles)", d, "top_a",
+                tip=f"A free PWM frequency: TOP is OCR{n}A, so OC{n}A only toggles at TOP; "
+                f"OC{n}B gives the PWM", en=lambda c: on(c) and pwm_(c),
+                vis=lambda c: mg.can_top_a(c, n))
+        free_top = lambda c: on(c) and mg.free_top(c, n)   # noqa: E731
         p.edit_combo("Frequency", lambda c: _FreqProxy(self, n), "freq",
                      (1, 10, 50, 100, 1000, 10_000, 20_000, 50_000), "",
                      en=lambda c: on(c) and c[t]["presc"] not in ("fall", "rise"))
@@ -680,7 +733,9 @@ class MegaCodeGenWindow(CodeGenWindow):
             p.section(f"Channel {R}", vis=has_ch)
             k = lambda c, ch=ch: c[t][ch]                # noqa: E731
             pwm = lambda c: c[t]["mode"] in ("fastpwm", "pcpwm")       # noqa: E731
-            ctc_a = lambda c, ch=ch: c[t]["mode"] == "ctc" and ch == "a"   # noqa: E731
+            ctc_a = lambda c, ch=ch: ch == "a" and (c[t]["mode"] == "ctc" or   # noqa: E731
+                                                    mg.top_a(c, n))
+            pwm_ch = lambda c, ch=ch: pwm(c) and not (ch == "a" and mg.top_a(c, n))  # noqa
             fidof = lambda c, ch=ch: ([f for k_, _, f in mg.timer_chans(c, n) if k_ == ch] +  # noqa
                                      [f"oc{n}{ch}"])[0]
 
@@ -702,9 +757,9 @@ class MegaCodeGenWindow(CodeGenWindow):
                     vis=lambda c, has_ch=has_ch: has_ch(c) and not pwm(c))
             p.check("Inverted PWM", k, "inv",
                     en=lambda c, fidof=fidof: on(c) and fidof(c) in mg.funcs_of(c, t),
-                    vis=lambda c, has_ch=has_ch: has_ch(c) and pwm(c))
+                    vis=lambda c, has_ch=has_ch, pwm_ch=pwm_ch: has_ch(c) and pwm_ch(c))
             p.spin("Duty cycle", k, "duty", 0, 100, " %", en=on,
-                   vis=lambda c, has_ch=has_ch: has_ch(c) and pwm(c))
+                   vis=lambda c, has_ch=has_ch, pwm_ch=pwm_ch: has_ch(c) and pwm_ch(c))
             p.spin("Compare value", k, "ocr", 0, lambda c: mg.timer_top(c, n),
                    en=lambda c, ctc_a=ctc_a: on(c) and not ctc_a(c),
                    vis=lambda c, has_ch=has_ch: has_ch(c) and not pwm(c))
@@ -745,10 +800,26 @@ class MegaCodeGenWindow(CodeGenWindow):
         p.combo("ADC clock", d, "div",
                 lambda c: [("auto", "Automatic (up to 200 kHz)")] +
                 [(v, f"clock / {v} ({mg.fmt_hz(self.f_cpu / v)})") for v in mg.ADC_DIVS])
+        single = lambda c: c["adc"]["trigger"] == "single"     # noqa: E731
+        p.combo("Conversions", d, "trigger", mg.adc_triggers,
+                tip="Free running and the triggers convert one channel; the interrupt puts "
+                "each result in adc_value")
+        p.combo("Channel", d, "auto_ch",
+                lambda c: [(ch, f"ADC{ch}" + (f" ({nm})" if nm != f"ADC{ch}" else ""))
+                           for nm, ch in mg.adc_channels(c)] or [(0, "ADC0 (no pin)")],
+                vis=lambda c: not single(c))
+        p.check("Temperature sensor (adc_read_temp())", d, "temp", en=single,
+                vis=mg.has_temp, tip="Switches to the internal 1.1 V reference for it; typical "
+                "values, ADC_TEMP_OFFSET calibrates")
+        p.check("VCC through the bandgap (adc_read_vcc_mv())", d, "vcc", en=single,
+                tip="Converts the bandgap with AVCC as reference: VCC = bandgap x 1024 / "
+                "result")
         p.info(lambda c: "Not used: no pin is an ADC input." if not on(c) else
                f"ADC clock {mg.fmt_hz(self.f_cpu / mg.adc_div(c, self.f_cpu))}. Channels: " +
-               ", ".join(f"ADC_CH_{nm} ({ch})" for nm, ch in mg.adc_channels(c)) +
-               f". Reference {mg.adc_ref_mv(c)} mV (AVCC: the supply on the System page).")
+               (", ".join(f"ADC_CH_{nm} ({ch})" for nm, ch in mg.adc_channels(c)) or "none") +
+               f". Reference {mg.adc_ref_mv(c)} mV (AVCC: the supply on the System page)." +
+               ("" if single(c) else " The ADC interrupt puts each result in adc_value and "
+                "sets adc_new; user code adc runs in it."))
         return p
 
     def _page_ac(self):
@@ -769,6 +840,37 @@ class MegaCodeGenWindow(CodeGenWindow):
         p.combo("Negative input", d, "neg", negs,
                 put=self._claim_put("ain1", "neg", d, "ain1"), en=on)
         p.combo("Interrupt", d, "irq", list(mg.AC_IRQ), en=on)
+        return p
+
+    def _page_xmem(self):
+        p = Page(self, "External memory", lambda c: (
+            "xmem.c / xmem.h: the external SRAM interface; AD0..AD7 at port A (address low "
+            "byte through a latch at ALE, and the data), the high address at port C, WR, RD "
+            f"and ALE at PG0..PG2. It starts at 0x{mg.xmem_start(c):04X}, after the internal "
+            "SRAM; system_init() turns it on first."))
+        d = lambda c: c["xmem"]                         # noqa: E731
+        g, s = self._use("xmem")
+        p.check("Use the external memory (takes its pins)", d, None, get=g, put=s)
+        on = lambda c: mg.used(c, "xmem")               # noqa: E731
+
+        def put_xmm(c, v):
+            c["xmem"]["xmm"] = v
+            if mg.used(c, "xmem"):
+                ch, busy = mg.xmem_sync(c)
+                if busy:
+                    self.status.setText("Busy: " + ", ".join(busy))
+        p.combo("High address bits (XMM)", d, "xmm",
+                [(0, "8: A8..A15 (64 KB)")] +
+                [(k, f"{8 - k}: A8..A{15 - k} ({1 << (6 - k)} KB)") for k in range(1, 7)] +
+                [(7, "None (256 bytes)")], put=put_xmm, en=on,
+                tip="Fewer high address bits leave the upper pins of port C free")
+        p.combo("Wait states", d, "wait", list(mg.XMEM_WAITS), en=on)
+        p.check("Bus keeper on AD0..AD7 (XMBK)", d, "keeper", en=on)
+        p.check("malloc() takes the external memory (heap)", d, "heap", en=on)
+        p.info(lambda c: "" if not on(c) else
+               f"Addresses 0x{mg.xmem_start(c):04X} - 0x{mg.xmem_end(c):04X} reach the memory "
+               "(XMEM_START, XMEM_END; XMEM[i] is a byte). Pins: " + ", ".join(sorted(
+                   mg.pins_of(c, "xmem"))) + ".")
         return p
 
 

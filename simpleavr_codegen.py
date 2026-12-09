@@ -26,12 +26,14 @@ TARGETS = (("nano", "Arduino Nano"), ("dip28", "ATmega328P, DIP-28"),
            ("t25", "ATtiny25, DIP-8 / SOIC-8"), ("t45", "ATtiny45, DIP-8 / SOIC-8"),
            ("t85", "ATtiny85, DIP-8 / SOIC-8"), ("t2313", "ATtiny2313, DIP-20 / SOIC-20"),
            ("t2313a", "ATtiny2313A, DIP-20 / SOIC-20"),
-           ("t4313", "ATtiny4313, DIP-20 / SOIC-20"), ("leonardo", "Arduino Leonardo"),
+           ("t4313", "ATtiny4313, DIP-20 / SOIC-20"), ("u4qfp", "ATmega32U4, TQFP-44 / QFN-44"),
+           ("leonardo", "Arduino Leonardo"),
            ("uno", "Arduino Uno"))
 TARGET_DEVICE = {"nano": "atmega328p", "dip28": "atmega328p", "tqfp32": "atmega328p",
                  "pb32": "atmega328pb", "t25": "attiny25", "t45": "attiny45",
                  "t85": "attiny85", "t2313": "attiny2313", "t2313a": "attiny2313a",
-                 "t4313": "attiny4313", "leonardo": "atmega32u4", "uno": "atmega328p"}
+                 "t4313": "attiny4313", "leonardo": "atmega32u4", "u4qfp": "atmega32u4",
+                 "uno": "atmega328p"}
 # device: (name, max. clock, flash, SRAM, EEPROM)
 DEVICES = {"atmega328p": ("ATmega328P", 20_000_000, 32768, 2048, 1024),
            "atmega328pb": ("ATmega328PB", 20_000_000, 32768, 2048, 1024),
@@ -68,7 +70,8 @@ def is_tiny(cfg):
 
 
 def is_u4(cfg):
-    """The ATmega32U4 (Arduino Leonardo): USB, USART1 only, Timer3, INT6, ADC8..13."""
+    """The ATmega32U4 (chip or Arduino Leonardo): USB, USART1 only, Timer3, INT6,
+    ADC8..13."""
     return family(cfg) == "u4"
 
 
@@ -256,8 +259,8 @@ CKOUT_PIN = {"m328": "PB0", "x5": "PB4", "2313": "PD2", "u4": "PC7"}
 def pin_funcs(target):
     """{pin: [functions]} of the target's chip."""
     fam = family(target)
-    if fam == "u4":
-        return PIN_FUNCS_U4
+    if fam == "u4":                             # PE2 (HWB): not on the Leonardo's headers
+        return dict(PIN_FUNCS_U4, PE2=[]) if target == "u4qfp" else PIN_FUNCS_U4
     if fam == "x5":
         return PIN_FUNCS_X5
     if fam == "2313":
@@ -333,13 +336,18 @@ PIN_ALT_U4 = {
     "PD5": "XCK1, CTS, TX LED", "PD6": "T1, /OC4D, ADC9", "PD7": "T0, OC4D, ADC10",
     "PE6": "INT6, AIN0", "PF0": "ADC0", "PF1": "ADC1", "PF4": "ADC4, TCK", "PF5": "ADC5, TMS",
     "PF6": "ADC6, TDO", "PF7": "ADC7, TDI",
+    "PE2": "HWB (low at reset starts the bootloader while the fuse HWBE is on)",
 }
 
 
 def pin_alt(target, pin):
     fam = family(target)
     if fam == "u4":
-        return PIN_ALT_U4[pin]
+        t = PIN_ALT_U4[pin]
+        if target != "leonardo":                # the Leonardo's LEDs
+            for led in (", RX LED", ", TX LED", ", LED L"):
+                t = t.replace(led, "")
+        return t
     if fam == "x5":
         return PIN_ALT_X5[pin]
     if fam == "2313":
@@ -351,7 +359,10 @@ def pin_alt(target, pin):
 POWER_KIND = {"VCC": "vcc", "5V": "vcc", "3V3": "vcc", "VIN": "vcc", "GND": "gnd",
               "AVCC": "avcc", "AREF": "aref",
               "RESET": "reset",                # the Leonardo's reset (no port pin)
-              "NC": "unused"}                  # a header pin without a connection
+              "NC": "unused",                  # a header pin without a connection
+              # the ATmega32U4 chip: USB pins, crystal pins (no port pins)
+              "UVCC": "vcc", "UGND": "gnd", "UCAP": "usb", "VBUS": "usb", "D-": "usb",
+              "D+": "usb", "XTAL1": "clock", "XTAL2": "clock"}
 
 # packages: (pin number, name) in the order of the drawing
 DIP28 = ["PC6", "PD0", "PD1", "PD2", "PD3", "PD4", "VCC", "GND", "PB6", "PB7", "PD5", "PD6",
@@ -708,12 +719,16 @@ def fuse_defaults(target, f_cpu):
          "wdton": False, "eesave": False, "bootsz": 2048, "bootrst": False, "bod": "off",
          "cfd": False, "selfprgen": False, "jtagen": False, "ocden": False, "hwbe": False}
     tiny = family(target) != "m328"
+    if target == "u4qfp":                       # factory: 0x5E 0x99 0xF3 (DFU bootloader)
+        f.update(jtagen=True, hwbe=True, bod="2.6")
     if target == "nano":
         f.update(clock="xtal_lp", bootsz=1024, bootrst=True, bod="2.7")
     elif target == "uno":                       # 0xFF 0xDE 0xFD: Optiboot in 512 bytes
         f.update(clock="xtal_lp", bootsz=256, bootrst=True, bod="2.7")
     elif target == "leonardo":                  # 0xFF 0xD8 0xCB: Caterina in 4 KB
         f.update(clock="xtal_lp", bootsz=2048, bootrst=True, bod="2.6")
+    elif target == "u4qfp" and f_cpu in (8_000_000, 16_000_000):
+        f.update(clock="xtal_lp")               # a crystal: the USB needs one
     elif f_cpu == 1_000_000:
         f.update(ckdiv8=True)
     elif f_cpu in (128_000, 16_000):
@@ -977,9 +992,12 @@ def default_config(target="nano"):
                 "temp": False, "bandgap": False},
         "comparator": {"enabled": False, "pos": "ain0", "neg": "ain1", "irq": "off",
                        "capture": False},
-        "usb": {"enabled": fam == "u4", "stdio": True, "autoreset": True,
-                "vid": 0x2341, "pid": 0x8036, "manufacturer": "SimpleAVR",
-                "product": "Leonardo (SimpleAVR)"},
+        "usb": {"enabled": target == "leonardo", "stdio": True,
+                "autoreset": target == "leonardo",
+                "vid": 0x2341 if target == "leonardo" else 0x1209,
+                "pid": 0x8036 if target == "leonardo" else 0x0001, "manufacturer": "SimpleAVR",
+                "product": "Leonardo (SimpleAVR)" if target == "leonardo" else
+                "ATmega32U4 (SimpleAVR)"},
     }
     if fam == "x5":
         cfg["adc"]["ref"] = "vcc"
@@ -2208,7 +2226,8 @@ class _Gen:
              "/* MCUSR at the reset (PORF, EXTRF, BORF, WDRF); MCUSR itself is cleared */",
              "extern uint8_t system_reset_flags;", "", "void system_init(void);", "",
              "/* the watchdog: call it more often than its timeout */"]
-        if self.u4 and used(self.c, "usb") and self.c["usb"]["autoreset"]:
+        if self.u4 and used(self.c, "usb") and self.c["usb"]["autoreset"] and \
+                self.tg == "leonardo":
             h += ["/* not while usb.c waits for the watchdog reset into the bootloader (a "
                   "plain wdt_reset()",
                   "   would keep the program running after the 1200 baud touch) */",
@@ -2451,7 +2470,7 @@ class _Gen:
                 lab = self.c["pins"][p]["label"].strip()
                 no = board_name(self.tg, p) if is_board(self.tg) else \
                     str(pin_number(self.tg, p) or "")
-                table.append(f" * {p:<4} {no:<{9 if self.u4 else 4}} {lab:<14} {text}")
+                table.append(f" * {p:<4} {no:<{9 if self.tg == 'leonardo' else 4}} {lab:<14} {text}")
                 if out is None:
                     continue
                 if out:
@@ -2521,7 +2540,7 @@ class _Gen:
                    "interrupts")
         cc += ["#include <avr/io.h>", "#include <avr/interrupt.h>", '#include "gpio.h"', ""]
         cc += _ub("includes", "") + ["", "/*", " * Pin  " + ("Nano" if self.tg == "nano" else "Uno " if self.tg == "uno"
-                                                           else "Board    " if self.u4
+                                                           else "Board    " if self.tg == "leonardo"
                                                            else "No. ") +
                                      " Name           Function"] + table + [" */", "",
                                                                              "void gpio_init(void)", "{"]
@@ -3756,7 +3775,8 @@ class _Gen:
         osc = oscillator(self.c)
         leds = funcs_of(self.c, "usb")
         rx_led, tx_led = leds.get("usb_rxled"), leds.get("usb_txled")
-        stdio, boot = bool(u["stdio"]), bool(u["autoreset"])
+        stdio = bool(u["stdio"])
+        boot = bool(u["autoreset"]) and self.tg == "leonardo"   # Caterina's 1200 baud reset
         what = (f"USB serial port (CDC ACM), VID 0x{int(u['vid']):04X} PID "
                 f"0x{int(u['pid']):04X}" + (", 1200 baud touch -> bootloader" if boot else ""))
         h = ["void usb_init(void);",

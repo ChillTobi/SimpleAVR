@@ -45,7 +45,8 @@ OPTIONAL = {"clangd", "ftd2xx", "pymcuprog"}
 REQUIREMENTS = list(PACKAGES)
 # the scope screen comes from SimpleLog (a sibling folder); modules imported on demand
 SIMPLELOG = ROOT.parent / "SimpleLog"
-HIDDEN = ["simpleavr_scope", "simpleavr_ftdisim", "simpleavr_codegen_ui", "simpleavr_codegen", "SimpleLog", "ftd2xx", "pymcuprog"]
+HIDDEN = ["simpleavr_scope", "simpleavr_ftdisim", "simpleavr_codegen_ui", "simpleavr_codegen",
+          "simpleavr_codegen_samd", "simpleavr_codegen_samd_ui", "SimpleLog", "ftd2xx", "pymcuprog"]
 COPY_METADATA = ["qt-modern-style"]
 
 

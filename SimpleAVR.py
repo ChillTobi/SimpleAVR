@@ -1282,7 +1282,11 @@ class MainWindow(QMainWindow):
         self._show_size()
         self._update_actions()
         if self.codegen_win is not None:
-            self.codegen_win.project_changed()
+            if type(self.codegen_win) is not self._codegen_class(prj.device):
+                self.codegen_win.shutdown()         # AVR <-> SAM: the other window
+                self.codegen_win = None
+            else:
+                self.codegen_win.project_changed()
 
     def _reload_project(self):
         try:
@@ -2609,22 +2613,38 @@ class MainWindow(QMainWindow):
         w.activateWindow()
 
     @staticmethod
+    def _codegen_class(device):
+        """The code generator's window class for a device (AVR or SAMD21), or None."""
+        import simpleavr_codegen
+        import simpleavr_codegen_samd
+        if not (simpleavr_codegen.supported(device) or simpleavr_codegen_samd.supported(device)):
+            return None
+        import simpleavr_codegen_samd_ui
+        return simpleavr_codegen_samd_ui.window_class(device)
+
+    @staticmethod
     def _codegen_knows(device):
         import simpleavr_codegen
-        return simpleavr_codegen.supported(device)
+        import simpleavr_codegen_samd
+        return simpleavr_codegen.supported(device) or simpleavr_codegen_samd.supported(device)
 
     def codegen_panel(self):
         """The code generator (ATmega328P/PB, Arduino Nano, ATmega32U4 / Leonardo,
-        ATtiny25/45/85, ATtiny2313/2313A/4313) in a window of its own."""
+        ATtiny25/45/85, ATtiny2313/2313A/4313; ATSAMD21G18A / Arduino MKR WiFi 1010) in a
+        window of its own."""
         if self.project is None or not self._codegen_knows(self.project.device):
             QMessageBox.information(self, APP_NAME, "The code generator knows the ATmega328P "
                                     "(plain or on an Arduino Nano), the ATmega328PB, the "
-                                    "ATmega32U4 (Arduino Leonardo), the ATtiny25/45/85 and "
-                                    "the ATtiny2313/2313A/4313 so far.")
+                                    "ATmega32U4 (Arduino Leonardo), the ATtiny25/45/85, "
+                                    "the ATtiny2313/2313A/4313 and the ATSAMD21G18A (Arduino "
+                                    "MKR WiFi 1010) so far.")
             return
+        cls = self._codegen_class(self.project.device)
+        if self.codegen_win is not None and type(self.codegen_win) is not cls:
+            self.codegen_win.shutdown()
+            self.codegen_win = None
         if self.codegen_win is None:
-            import simpleavr_codegen_ui
-            self.codegen_win = simpleavr_codegen_ui.CodeGenWindow(self, self.s)
+            self.codegen_win = cls(self, self.s)
             self.codegen_win.load_project()
         w = self.codegen_win
         w.show()

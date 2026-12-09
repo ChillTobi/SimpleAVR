@@ -2614,8 +2614,8 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _codegen_class(device):
-        """The code generator's window class for a device (AVR, AVR DA / DB or SAMD21), or
-        None."""
+        """The code generator's window class for a device (AVR, AVR DA / DB / DD / DU / EB or
+        SAMD21), or None."""
         import simpleavr_codegen
         import simpleavr_codegen_samd
         import simpleavr_codegen_dx
@@ -2637,14 +2637,14 @@ class MainWindow(QMainWindow):
 
     def codegen_panel(self):
         """The code generator (ATmega328P/PB, Arduino Nano, ATmega32U4 / Leonardo,
-        ATtiny25/45/85, ATtiny2313/2313A/4313; AVR DA / AVR DB; ATSAMD21G18A / Arduino MKR
-        WiFi 1010, Arduino Zero) in a window of its own."""
+        ATtiny25/45/85, ATtiny2313/2313A/4313; AVR DA / DB / DD / DU / EB; ATSAMD21G18A /
+        Arduino MKR WiFi 1010, Arduino Zero) in a window of its own."""
         if self.project is None or not self._codegen_knows(self.project.device):
             QMessageBox.information(self, APP_NAME, "The code generator knows the ATmega328P "
                                     "(plain or on an Arduino Nano), the ATmega328PB, the "
                                     "ATmega32U4 (Arduino Leonardo), the ATtiny25/45/85, "
-                                    "the ATtiny2313/2313A/4313, the AVR DA and AVR DB "
-                                    "families and the ATSAMD21G18A (Arduino MKR WiFi 1010, "
+                                    "the ATtiny2313/2313A/4313, the AVR DA, DB, DD, DU and "
+                                    "EB families and the ATSAMD21G18A (Arduino MKR WiFi 1010, "
                                     "Arduino Zero) so far.")
             return
         cls = self._codegen_class(self.project.device)

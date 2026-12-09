@@ -1,8 +1,8 @@
-"""The code generator's window for the AVR DA and AVR DB families (AVR128DA28 ..
-AVR32DB48): the chip of the pin derivative chosen in the window (28, 32, 48 or 64 pins)
-with the flash size of the project's device, a click on a pin gives it its function; pages
-with the settings of the peripherals (clock, USARTs, SPIs, TWIs, TCA / TCB timers, ADC,
-DAC, RTC), a preview of the code and Generate. The drawing, the pages and Generate are
+"""The code generator's window for the AVR DA, DB, DD, DU and EB families: the chip of the
+pin derivative chosen in the window (14 .. 64 pins, SOIC / DIP or VQFN pin numbers) with the
+flash size of the project's device, a click on a pin gives it its function; pages with the
+settings of the peripherals (clock, USARTs, SPIs, TWIs, TCA / TCB / TCD / TCE / TCF timers,
+ADC, DAC, AC, ZCD, CCL, events, OPAMP, RTC), a preview of the code and Generate. The drawing, the pages and Generate are
 those of the AVR window (simpleavr_codegen_ui), driven by simpleavr_codegen_dx."""
 
 import os
@@ -16,7 +16,7 @@ import simpleavr_codegen_dx as dx
 from simpleavr_codegen_ui import CodeGenWindow, Page, FIELD_W, swatch
 
 _COL = {"usart": "uart", "spi": "spi", "twi": "i2c", "tca": "timer", "tcb": "timer",
-        "tcd": "timer", "ac": "analog", "zcd": "analog", "op": "analog", "lut": "logic"}
+        "tcd": "timer", "tce": "timer", "tcf": "timer", "ac": "analog", "zcd": "analog", "op": "analog", "lut": "logic"}
 PAGES = ((("pin", "Pin", None), ("system", "System", "#a0a0a0")) +
          tuple((i, i.upper(), _COL[i.rstrip("0123456789")]) for i in
                dx.USARTS + dx.SPIS + dx.TWIS + dx.TIMERS + dx.TCDS) +
@@ -55,7 +55,7 @@ class DxCodeGenWindow(CodeGenWindow):
 
     @staticmethod
     def page_shown(cfg, key):
-        if key in dx.ALL_INSTANCES_LOWER:
+        if key in dx.ALL_INSTANCES_LOWER or key == "dac":
             return dx.has(cfg, key)
         return True
 
@@ -92,7 +92,7 @@ class DxCodeGenWindow(CodeGenWindow):
         cfg["project_device"] = dev.upper()
         if fresh:
             f = prj.f_cpu(self.main.cfg())        # new: the project's clock, if OSCHF has it
-            if f in dx.OSCHF_FREQS:
+            if f in dx.oschf_freqs(cfg):
                 cfg["system"]["oschf"] = f
                 dx.set_clock(cfg)
         self.cfg = cfg
@@ -347,9 +347,10 @@ class DxCodeGenWindow(CodeGenWindow):
             return put
         p.section("Clock")
         p.combo("Clock source", d, "clock",
-                lambda c: [(k, t) for k, t in dx.CLOCKS if k != "xoschf" or dx.is_db(c)],
+                lambda c: dx.clocks(c),
                 put=set_and_clock("clock"))
-        p.combo("OSCHF frequency", d, "oschf", [(v, dx.fmt_hz(v)) for v in dx.OSCHF_FREQS],
+        p.combo("OSCHF frequency", d, "oschf",
+                lambda c: [(v, dx.fmt_hz(v)) for v in dx.oschf_freqs(c)],
                 put=set_and_clock("oschf"), vis=lambda c: c["system"]["clock"] == "oschf")
         p.check("Auto-tune the OSCHF from the 32.768 kHz crystal", d, "autotune",
                 put=set_and_clock("autotune"), vis=lambda c: c["system"]["clock"] == "oschf")
@@ -477,9 +478,15 @@ class DxCodeGenWindow(CodeGenWindow):
     def _timer_page(self, t):
         T = t.upper()
         tca = t.startswith("tca")
+        tce = t.startswith("tce")
+        tcf = t.startswith("tcf")
+        what = ("16 bit, 3 compare channels (WO0 .. WO2). " if tca else
+                "16 bit, 4 compare channels (WO0 .. WO3; with the WEX dead time channel n "
+                "drives WO2n and WO2n+1). " if tce else
+                "24 bit, frequency output at WO0 or a periodic interrupt. " if tcf else
+                "16 bit, 1 output (WO). ")
         p = Page(self, T, lambda c: (
-            f"timer.c / timer.h: {T}, " + ("16 bit, 3 compare channels (WO0 .. WO2). "
-                                          if tca else "16 bit, 1 output (WO). ") +
+            f"timer.c / timer.h: {T}, " + what +
             "Give a pin the output function, or choose the route here."))
         d = lambda c: c[t]                              # noqa: E731
         g, s = self._use(t)
@@ -491,8 +498,12 @@ class DxCodeGenWindow(CodeGenWindow):
             if c[t]["period"] > dx.timer_max(c, t):
                 c[t]["period"] = dx.timer_max(c, t)
         p.combo("Mode", d, "mode", list(dx.timer_modes(t)), en=on, put=put_mode)
-        if tca:
+        if tca or tce:
             p.combo("Prescaler", d, "presc", [(k, f"clock / {k}") for k in dx.TCA_PRESC],
+                    en=on)
+        elif tcf:
+            p.combo("Clock", d, "clock", list(dx.TCF_CLOCKS), en=on)
+            p.combo("Prescaler", d, "presc", [(k, f"clock / {k}") for k in dx.TCF_PRESC],
                     en=on)
         else:
             p.combo("Clock", d, "clock", [(k, txt) for k, txt, _ in dx.TCB_CLOCKS], en=on)
@@ -504,16 +515,27 @@ class DxCodeGenWindow(CodeGenWindow):
         p.edit_combo("Frequency (sets the period)", lambda c: _FreqProxy(self, t),
                      "freq", (50, 100, 500, 1000, 5000, 10000, 20000, 50000, 100000), " Hz",
                      en=on)
-        if tca:
-            for ch in range(6):
+        if tca or tce:
+            for ch in range(6 if tca else 4):
                 def get(c, ch=ch):
                     return c[t]["duty"][ch]
 
                 def put(c, v, ch=ch):
                     c[t]["duty"][ch] = v
-                p.spin(f"Duty cycle WO{ch} at the start", d, None, 0, 100, " %", get=get,
+                lab = f"Duty cycle WO{ch} at the start" if tca else \
+                    (lambda c, ch=ch: f"Duty cycle CMP{ch} (WO{2 * ch} / WO{2 * ch + 1})"
+                     if c[t]["dti"] else f"Duty cycle WO{ch} at the start")
+                p.spin(lab, d, None, 0, 100, " %", get=get,
                        put=put, en=lambda c: on(c) and c[t]["mode"] != "timer",
-                       vis=None if ch < 3 else split)
+                       vis=None if ch < 3 or tce else split)
+            if tce:
+                p.check("Dead time with WEX0 (complementary pairs WO2n / WO2n+1)", d, "dti",
+                        en=lambda c: on(c) and dx.has(c, "wex0"))
+                dt = lambda c: on(c) and c[t]["dti"]    # noqa: E731
+                p.spin("Dead time, low side (DTLS)", d, "dead_ls", 0, 255, " clocks", en=dt)
+                p.spin("Dead time, high side (DTHS)", d, "dead_hs", 0, 255, " clocks", en=dt)
+        elif tcf:
+            pass
         else:
             p.spin("Duty cycle at the start", d, "duty", 0, 100, " %",
                    en=lambda c: on(c) and c[t]["mode"] == "pwm8")
@@ -534,10 +556,11 @@ class DxCodeGenWindow(CodeGenWindow):
                          if c[t]["irq"] else "."))
             return (f"{dx.fmt_hz(hz)}, one step {dx.fmt_hz(dx.timer_clock(c, t, self.f_cpu))}. "
                     + (f"Outputs: {outs}. " if outs else "") +
-                    f"{t}_set_duty(), " + (f"{t}_set_period(), " if tca else "") +
+                    (f"{t}_set_compare(), " if tcf else f"{t}_set_duty(), ") +
+                    (f"{t}_set_period(), " if tca or tce else "") +
                     f"{t}_start() / {t}_stop()" +
                     (f"; the interrupt runs the user code {t}_"
-                     f"{'overflow' if tca else 'period'}." if c[t]["irq"] else "."))
+                     f"{'overflow' if tca or tce else 'period'}." if c[t]["irq"] else "."))
         p.info(info)
         return p
 
@@ -562,7 +585,7 @@ class DxCodeGenWindow(CodeGenWindow):
         p.check(f"Use {T}", d, None, get=g, put=s)
         on = lambda c: dx.used(c, t)                    # noqa: E731
         self._route_combo(p, t)
-        p.combo("Clock", d, "clock", list(dx.TCD_CLOCKS), en=on)
+        p.combo("Clock", d, "clock", lambda c: dx.tcd_clocks(c), en=on)
 
         def get_presc(c):
             return f"{c[t]['cntpres']}x{c[t]['syncpres']}"
@@ -731,7 +754,7 @@ class DxCodeGenWindow(CodeGenWindow):
         p.combo("Filter", d, "filter", list(dx.CCL_FILTERS), en=on)
         p.check("Edge detector (needs a filter)", d, "edge", en=on,
                 tip="A pulse of one clock at each rising edge of the output")
-        p.combo("Clock", d, "clock", list(dx.CCL_CLOCKS), en=on,
+        p.combo("Clock", d, "clock", lambda c: dx.ccl_clocks(c), en=on,
                 tip="The clock of the filter, the edge detector and the sequencer")
         p.combo("Interrupt", d, "irq", list(dx.EDGES), en=on)
         if n % 2 == 0:
@@ -805,14 +828,18 @@ class DxCodeGenWindow(CodeGenWindow):
         p.combo("Reference", d, "ref", list(dx.ADC_REFS))
         p.spin("VREFA voltage", d, "aref_mv", 1000, 5500, " mV",
                en=lambda c: c["adc"]["ref"] == "vrefa")
-        p.combo("Resolution", d, "res", [(12, "12 bit"), (10, "10 bit")])
+        p.combo("Resolution", d, "res", lambda c: [(b, f"{b} bit") for b in dx.adc_bits(c)])
         p.combo("Accumulate samples", d, "accum",
-                [(n, "1 (off)" if n == 1 else str(n)) for n in dx.ADC_ACCUM])
-        p.spin("Sample length (SAMPLEN)", d, "samplen", 0, 255, " ADC clocks")
+                lambda c: [(n, "1 (off)" if n == 1 else str(n)) for n in dx.adc_accums(c)])
+        p.combo("Gain (PGA)", d, "gain",
+                [(g, "1 (no PGA)" if g == 1 else f"{g}x") for g in dx.ADC_GAINS],
+                vis=lambda c: dx.feat(c, "adc_pga"))
+        p.spin(lambda c: "Sample duration (SAMPDUR)" if dx.adc_new(c) else
+               "Sample length (SAMPLEN)", d, "samplen", 0, 255, " ADC clocks")
         p.check("Temperature sensor (ADC_CH_TEMP)", d, "temp")
         p.info(lambda c: "Not used: no pin is an ADC input." if not on(c) else
-               f"ADC clock {dx.fmt_hz(self.f_cpu / dx.adc_div(self.f_cpu))} (clock / "
-               f"{dx.adc_div(self.f_cpu)}). Channels: " +
+               f"ADC clock {dx.fmt_hz(self.f_cpu / dx.adc_div(c, self.f_cpu))} (clock / "
+               f"{dx.adc_div(c, self.f_cpu)}). Channels: " +
                ", ".join(f"ADC_CH_{n}" for n, _ in dx.adc_channels(c)))
         return p
 

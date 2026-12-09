@@ -288,7 +288,8 @@ class _AsmGen(cg._Gen):
         asm = ["#ifndef F_CPU", f"#define F_CPU {f}UL   /* the project sets it (-DF_CPU); "
                "not usable in assembler expressions */", "#endif", "",
                "/* the watchdog: call it more often than its timeout */"]
-        if self.u4 and cg.used(self.c, "usb") and self.c["usb"]["autoreset"]:
+        if self.u4 and cg.used(self.c, "usb") and self.c["usb"]["autoreset"] and \
+                self.tg == "leonardo":
             asm += ["/* not while usb.S waits for the watchdog reset into the bootloader (a "
                     "plain wdr",
                     "   would keep the program running after the 1200 baud touch); in "
@@ -449,7 +450,7 @@ class _AsmGen(cg._Gen):
                 lab = self.c["pins"][p]["label"].strip()
                 no = cg.board_name(self.tg, p) if cg.is_board(self.tg) else \
                     str(cg.pin_number(self.tg, p) or "")
-                table.append(f" * {p:<4} {no:<{9 if self.u4 else 4}} {lab:<14} {text}")
+                table.append(f" * {p:<4} {no:<{9 if self.tg == 'leonardo' else 4}} {lab:<14} {text}")
                 if out is None:
                     continue
                 if out:
@@ -525,7 +526,7 @@ class _AsmGen(cg._Gen):
                                       "instruction is skipped) */", ""] + macros,
                      ["void gpio_init(void);"])
         s = source("gpio.S", what, ['"gpio.h"'])
-        s += ["", "/*", " * Pin  " + ("Nano" if self.tg == "nano" else "Uno " if self.tg == "uno" else "Board    " if self.u4
+        s += ["", "/*", " * Pin  " + ("Nano" if self.tg == "nano" else "Uno " if self.tg == "uno" else "Board    " if self.tg == "leonardo"
                                       else "No. ") +
               " Name           Function"] + table + [" */"]
         s += fn("gpio_init") + init + ub("init") + [I("ret")] + irq
@@ -1637,7 +1638,7 @@ class _AsmGen(cg._Gen):
         u = self.c["usb"]
         leds = cg.funcs_of(self.c, "usb")
         rx_led, tx_led = leds.get("usb_rxled"), leds.get("usb_txled")
-        boot = bool(u["autoreset"])
+        boot = bool(u["autoreset"]) and self.tg == "leonardo"   # Caterina's 1200 baud reset
         vid, pid = int(u["vid"]), int(u["pid"])
         what = (f"USB serial port (CDC ACM), VID 0x{vid:04X} PID 0x{pid:04X}" +
                 (", 1200 baud touch -> bootloader" if boot else ""))

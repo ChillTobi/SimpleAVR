@@ -106,7 +106,7 @@ class PinView(QWidget):
             self._board()
         elif self.is_dip():
             self._dip(self.cg.package(tg))
-        elif tg in ("tqfp32", "pb32") or self.package_kind() == "qfp":
+        elif tg in ("tqfp32", "pb32", "u4qfp") or self.package_kind() == "qfp":
             self._qfp(self.cg.package(tg))
         else:
             self._board()
@@ -1052,6 +1052,8 @@ class CodeGenWindow(QWidget):
         device = prj.device.lower()
         if device == "atmega328p":
             target = "nano" if "Nano" in board else "uno" if "Uno" in board else "dip28"
+        elif device == "atmega32u4":
+            target = "leonardo" if "Leonardo" in board or "Micro" in board else "u4qfp"
         else:
             target = (self.cg.targets_for(device) or [("dip28", "")])[0][0]
         fresh = not os.path.exists(self.path)
@@ -1998,10 +2000,13 @@ class CodeGenWindow(QWidget):
                 return ("adc.c / adc.h: 10 bit. The channels are the pins set to ADCn in the "
                         "drawing: ADC0 PB5 (RESET), ADC1 PB2, ADC2 PB4, ADC3 PB3. AREF is PB0.")
             if self.cg.is_u4(c):
+                leo = c["target"] == "leonardo"
                 return ("adc.c / adc.h: 10 bit. The channels are the pins set to ADCn in the "
-                        "drawing: ADC0, 1, 4..7 on port F (Leonardo A5..A0), ADC8..13 at "
-                        "PD4, PD6, PD7, PB4, PB5, PB6 (Leonardo D4, D12, D6, D8, D9, D10); "
-                        "ADC8..13 need MUX5 in ADCSRB, adc_read() sets it.")
+                        "drawing: ADC0, 1, 4..7 on port F" + (" (Leonardo A5..A0)" if leo
+                                                              else "") +
+                        ", ADC8..13 at PD4, PD6, PD7, PB4, PB5, PB6" +
+                        (" (Leonardo D4, D12, D6, D8, D9, D10)" if leo else "") +
+                        "; ADC8..13 need MUX5 in ADCSRB, adc_read() sets it.")
             return ("adc.c / adc.h: 10 bit. The channels are the pins set to ADCn in the "
                     "drawing (ADC6 / ADC7: TQFP and Nano; on the ATmega328PB at PE2 / PE3).")
         p = Page(self, "ADC", intro)
@@ -2044,7 +2049,8 @@ class CodeGenWindow(QWidget):
         def intro(c):
             a0, a1 = self.cg.func_pin(c, "ain0"), self.cg.func_pin(c, "ain1")
             if self.cg.is_u4(c):
-                return (f"comparator.c / comparator.h: AIN0 {a0} (+, Leonardo D7); the "
+                return (f"comparator.c / comparator.h: AIN0 {a0} (+" +
+                        (", Leonardo D7" if c["target"] == "leonardo" else "") + "); the "
                         "ATmega32U4 has no AIN1, (-) comes from the ADC multiplexer.")
             t = f"comparator.c / comparator.h: AIN0 {a0} (+), AIN1 {a1} (-)"
             if self.cg.is_pb(c):
@@ -2093,7 +2099,7 @@ class CodeGenWindow(QWidget):
         on = lambda c: self.cg.used(c, "usb")            # noqa: E731
         p.check("printf() / scanf() through the USB serial (stdio)", d, "stdio", en=on)
         p.check("Upload without reset button: 1200 baud jumps into the bootloader", d,
-                "autoreset", en=on,
+                "autoreset", en=on, vis=lambda c: c["target"] == "leonardo",
                 tip="The Arduino IDE and avrdude open the port at 1200 baud and close it; "
                     "usb.c then starts the Caterina bootloader through the watchdog")
 
@@ -2119,8 +2125,12 @@ class CodeGenWindow(QWidget):
         p.text("Manufacturer", d, "manufacturer", en=on, maxlen=60)
         p.text("Product", d, "product", en=on, maxlen=60)
         p.info(lambda c: "" if not on(c) else
-               "VID 0x2341 / PID 0x8036 is Arduino's Leonardo: the Arduino driver and IDE "
-               "know the port. A product of your own needs your own VID / PID." +
+               ("VID 0x2341 / PID 0x8036 is Arduino's Leonardo: the Arduino driver and IDE "
+                "know the port. A product of your own needs your own VID / PID."
+                if c["target"] == "leonardo" else
+                "VID 0x1209 / PID 0x0001 is the pid.codes test ID: for development only; a "
+                "product needs its own VID / PID. The USB needs an 8 or 16 MHz crystal "
+                "(Fuses page).") +
                ("<br>The bootloader (Caterina, 4 KB boot section) and the fuses stay as they "
                 "are; uploads go through 'Program with: Bootloader'."
                 if c["target"] == "leonardo" else ""))

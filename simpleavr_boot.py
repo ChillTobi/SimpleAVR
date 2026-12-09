@@ -117,6 +117,18 @@ _NOTES_MKR = {"D6": "LED", "D8": "MOSI", "D9": "SCK", "D10": "MISO", "D11": "SDA
               "D12": "SCL", "D13": "RX", "D14": "TX", "A0": "DAC0"}
 _ADC_MKR = {0: "A0", 10: "A1", 11: "A2", 4: "A3", 5: "A4", 6: "A5", 7: "A6",
             18: "D2", 19: "D3", 16: "D11", 17: "D12"}               # AIN number -> pin
+# the Arduino Zero (Uno form; the SPI only at the ICSP header, SDA / SCL beside AREF)
+_PINS_ZERO = {"D0": ("A", 11), "D1": ("A", 10), "D2": ("A", 14), "D3": ("A", 9),
+              "D4": ("A", 8), "D5": ("A", 15), "D6": ("A", 20), "D7": ("A", 21),
+              "D8": ("A", 6), "D9": ("A", 7), "D10": ("A", 18), "D11": ("A", 16),
+              "D12": ("A", 19), "D13": ("A", 17), "A0": ("A", 2), "A1": ("B", 8),
+              "A2": ("B", 9), "A3": ("A", 4), "A4": ("A", 5), "A5": ("B", 2), "SDA": ("A", 22),
+              "SCL": ("A", 23), "AREF": ("A", 3), "MISO": ("A", 12), "SCK": ("B", 11),
+              "MOSI": ("B", 10), "RXLED": ("B", 3), "TXLED": ("A", 27)}
+_NOTES_ZERO = {"D0": "RX", "D1": "TX", "D13": "LED", "A0": "DAC0", "MISO": "ICSP",
+               "SCK": "ICSP", "MOSI": "ICSP"}
+_ADC_ZERO = {0: "A0", 2: "A1", 3: "A2", 4: "A3", 5: "A4", 10: "A5", 6: "D8", 7: "D9",
+             16: "D4", 17: "D3", 18: "D1", 19: "D0"}
 
 # fuses: {register name: value} as Arduino burns them with the bootloader
 BOARD_INFO = {
@@ -140,6 +152,10 @@ BOARD_INFO["Arduino MKR WiFi 1010"] = dict(pins=_PINS_MKR, notes=_NOTES_MKR, adc
                                            led=("A", 20),
                                            hex="samd21_sam_ba_arduino_mkrwifi1010.hex",
                                            boot=0x2000, fuses={})
+BOARD_INFO["Arduino Zero (native USB port)"] = dict(pins=_PINS_ZERO, notes=_NOTES_ZERO,
+                                                    adc=_ADC_ZERO, led=("A", 17),
+                                                    hex="samd21_sam_ba.hex", boot=0x2000,
+                                                    fuses={})
 BOARD_INFO["Arduino Nano (old bootloader)"] = dict(
     BOARD_INFO["Arduino Nano"], hex="ATmegaBOOT_168_atmega328.hex")
 for _n in ("Arduino Pro Mini 5 V, 16 MHz", "Arduino Duemilanove (ATmega328P)"):

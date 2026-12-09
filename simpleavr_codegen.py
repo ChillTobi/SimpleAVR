@@ -26,11 +26,12 @@ TARGETS = (("nano", "Arduino Nano"), ("dip28", "ATmega328P, DIP-28"),
            ("t25", "ATtiny25, DIP-8 / SOIC-8"), ("t45", "ATtiny45, DIP-8 / SOIC-8"),
            ("t85", "ATtiny85, DIP-8 / SOIC-8"), ("t2313", "ATtiny2313, DIP-20 / SOIC-20"),
            ("t2313a", "ATtiny2313A, DIP-20 / SOIC-20"),
-           ("t4313", "ATtiny4313, DIP-20 / SOIC-20"), ("leonardo", "Arduino Leonardo"))
+           ("t4313", "ATtiny4313, DIP-20 / SOIC-20"), ("leonardo", "Arduino Leonardo"),
+           ("uno", "Arduino Uno"))
 TARGET_DEVICE = {"nano": "atmega328p", "dip28": "atmega328p", "tqfp32": "atmega328p",
                  "pb32": "atmega328pb", "t25": "attiny25", "t45": "attiny45",
                  "t85": "attiny85", "t2313": "attiny2313", "t2313a": "attiny2313a",
-                 "t4313": "attiny4313", "leonardo": "atmega32u4"}
+                 "t4313": "attiny4313", "leonardo": "atmega32u4", "uno": "atmega328p"}
 # device: (name, max. clock, flash, SRAM, EEPROM)
 DEVICES = {"atmega328p": ("ATmega328P", 20_000_000, 32768, 2048, 1024),
            "atmega328pb": ("ATmega328PB", 20_000_000, 32768, 2048, 1024),
@@ -349,7 +350,8 @@ def pin_alt(target, pin):
 
 POWER_KIND = {"VCC": "vcc", "5V": "vcc", "3V3": "vcc", "VIN": "vcc", "GND": "gnd",
               "AVCC": "avcc", "AREF": "aref",
-              "RESET": "reset"}                # the Leonardo's reset (no port pin)
+              "RESET": "reset",                # the Leonardo's reset (no port pin)
+              "NC": "unused"}                  # a header pin without a connection
 
 # packages: (pin number, name) in the order of the drawing
 DIP28 = ["PC6", "PD0", "PD1", "PD2", "PD3", "PD4", "VCC", "GND", "PB6", "PB7", "PD5", "PD6",
@@ -378,19 +380,40 @@ NANO_NAME = {**{f"PD{i}": f"D{i}" for i in range(8)},
 NANO_NOTES = {"PB5": "the Nano's LED (L) is on D13", "PD0": "also the USB serial (RX)",
               "PD1": "also the USB serial (TX)",
               "PB6": "the Nano's 16 MHz crystal", "PB7": "the Nano's 16 MHz crystal"}
-# the Leonardo seen from the top, USB connector up: the analog / power header at the left
-# (with the ICSP pins and the RX LED), the digital header at the right (with the TX LED)
-LEO_LEFT = [("IOREF", "5V"), ("RST", "RESET"), ("3V3", "3V3"), ("5V", "5V"), ("GND", "GND"),
-            ("VIN", "VIN"), ("A0", "PF7"), ("A1", "PF6"), ("A2", "PF5"), ("A3", "PF4"),
-            ("A4", "PF1"), ("A5", "PF0"), ("MISO", "PB3"), ("SCK", "PB1"), ("MOSI", "PB2"),
-            ("RX LED", "PB0")]
-LEO_RIGHT = [("AREF", "AREF"), ("GND", "GND"), ("D13", "PC7"), ("D12", "PD6"), ("D11", "PB7"),
-             ("D10", "PB6"), ("D9", "PB5"), ("D8", "PB4"), ("D7", "PE6"), ("D6", "PD7"),
-             ("D5", "PC6"), ("D4", "PD4"), ("D3", "PD0"), ("D2", "PD1"), ("D1", "PD3"),
-             ("D0", "PD2"), ("TX LED", "PD5")]
-LEO_NAME = {p: lab.replace(" ", "") for lab, p in LEO_LEFT + LEO_RIGHT if p[0] == "P"}
+# Boards in the Uno form, seen from the top with USB and the power jack at the left: the
+# digital header at the top (left to right), the power / analog header at the bottom and
+# the pins at the right edge (ICSP, LEDs). None is the gap between two headers.
+UNO_TOP = [("SCL", "PC5"), ("SDA", "PC4"), ("AREF", "AREF"), ("GND", "GND"), ("D13", "PB5"),
+           ("D12", "PB4"), ("D11", "PB3"), ("D10", "PB2"), ("D9", "PB1"), ("D8", "PB0"), None,
+           ("D7", "PD7"), ("D6", "PD6"), ("D5", "PD5"), ("D4", "PD4"), ("D3", "PD3"),
+           ("D2", "PD2"), ("D1", "PD1"), ("D0", "PD0")]
+UNO_BOTTOM = [("NC", "NC"), ("IOREF", "5V"), ("RESET", "PC6"), ("3V3", "3V3"), ("5V", "5V"),
+              ("GND", "GND"), ("GND", "GND"), ("VIN", "VIN"), None, ("A0", "PC0"),
+              ("A1", "PC1"), ("A2", "PC2"), ("A3", "PC3"), ("A4", "PC4"), ("A5", "PC5")]
+UNO_NAME = {**{f"PD{i}": f"D{i}" for i in range(8)},
+            **{f"PB{i}": f"D{i + 8}" for i in range(6)},
+            **{f"PC{i}": f"A{i}" for i in range(6)}, "PC6": "RST"}
+UNO_NOTES = {"PB5": "the Uno's LED (L) is on D13; also SCK of the ICSP header",
+             "PB4": "also MISO of the ICSP header", "PB3": "also MOSI of the ICSP header",
+             "PD0": "also the USB serial (RX, through the ATmega16U2)",
+             "PD1": "also the USB serial (TX, through the ATmega16U2)",
+             "PC4": "also SDA at the digital header", "PC5": "also SCL at the digital header",
+             "PB6": "the Uno's 16 MHz crystal", "PB7": "the Uno's 16 MHz crystal"}
+LEO_TOP = [("SCL", "PD0"), ("SDA", "PD1"), ("AREF", "AREF"), ("GND", "GND"), ("D13", "PC7"),
+           ("D12", "PD6"), ("D11", "PB7"), ("D10", "PB6"), ("D9", "PB5"), ("D8", "PB4"), None,
+           ("D7", "PE6"), ("D6", "PD7"), ("D5", "PC6"), ("D4", "PD4"), ("D3", "PD0"),
+           ("D2", "PD1"), ("D1", "PD3"), ("D0", "PD2")]
+LEO_BOTTOM = [("NC", "NC"), ("IOREF", "5V"), ("RESET", "RESET"), ("3V3", "3V3"), ("5V", "5V"),
+              ("GND", "GND"), ("GND", "GND"), ("VIN", "VIN"), None, ("A0", "PF7"),
+              ("A1", "PF6"), ("A2", "PF5"), ("A3", "PF4"), ("A4", "PF1"), ("A5", "PF0")]
+LEO_EDGE = [("MISO", "PB3"), ("SCK", "PB1"), ("MOSI", "PB2"), ("RX LED", "PB0"),
+            ("TX LED", "PD5")]
+LEO_NAME = {e[1]: e[0].replace(" ", "") for e in LEO_TOP + LEO_BOTTOM + LEO_EDGE
+            if e and e[1][0] == "P"}
 LEO_NAME.update({"PB3": "ICSP_MISO", "PB1": "ICSP_SCK", "PB2": "ICSP_MOSI"})
 LEO_NOTES = {"PC7": "the Leonardo's LED (L) is on D13",
+             "PD0": "D3 is also SCL at the digital header",
+             "PD1": "D2 is also SDA at the digital header",
              "PB0": "the RX LED (on when low); also SS of the SPI",
              "PD5": "the TX LED (on when low)",
              "PD2": "D0 is RX of Serial1 (USART1); the USB serial is the native USB",
@@ -399,9 +422,15 @@ LEO_NOTES = {"PC7": "the Leonardo's LED (L) is on D13",
              "PF4": "a JTAG pin while the JTAGEN fuse is on", "PF5": "a JTAG pin while the "
              "JTAGEN fuse is on", "PF6": "a JTAG pin while the JTAGEN fuse is on",
              "PF7": "a JTAG pin while the JTAGEN fuse is on"}
-# boards drawn with their headers: target -> (short name, left, right, names, notes)
+# boards drawn with their headers: target -> (short name, left, right, names, notes); a
+# board in the Uno form: left / right are its top / bottom header
 BOARDS = {"nano": ("Nano", NANO_LEFT, NANO_RIGHT, NANO_NAME, NANO_NOTES),
-          "leonardo": ("Leonardo", LEO_LEFT, LEO_RIGHT, LEO_NAME, LEO_NOTES)}
+          "leonardo": ("Leonardo", LEO_TOP, LEO_BOTTOM, LEO_NAME, LEO_NOTES),
+          "uno": ("Uno", UNO_TOP, UNO_BOTTOM, UNO_NAME, UNO_NOTES)}
+# the boards in the Uno form: target -> the pins at the right edge
+UNO_FORM = {"leonardo": LEO_EDGE, "uno": []}
+# the ATmega328P boards with a 16 MHz crystal at PB6 / PB7
+XTAL_BOARDS = ("nano", "uno")
 
 
 def is_board(target):
@@ -424,6 +453,8 @@ def target_pins(target):
     """The I/O pins that exist (and may be changed) in a target."""
     if target == "nano":
         return [p for p in IO_PINS if p not in ("PB6", "PB7")]
+    if target == "uno":                         # DIP-28: no ADC6 / ADC7
+        return [p for p in IO_PINS if p not in ("PB6", "PB7", "ADC6", "ADC7")]
     if target == "dip28":
         return [p for p in IO_PINS if p not in ("ADC6", "ADC7")]
     if target == "pb32":
@@ -679,6 +710,8 @@ def fuse_defaults(target, f_cpu):
     tiny = family(target) != "m328"
     if target == "nano":
         f.update(clock="xtal_lp", bootsz=1024, bootrst=True, bod="2.7")
+    elif target == "uno":                       # 0xFF 0xDE 0xFD: Optiboot in 512 bytes
+        f.update(clock="xtal_lp", bootsz=256, bootrst=True, bod="2.7")
     elif target == "leonardo":                  # 0xFF 0xD8 0xCB: Caterina in 4 KB
         f.update(clock="xtal_lp", bootsz=2048, bootrst=True, bod="2.6")
     elif f_cpu == 1_000_000:
@@ -854,7 +887,7 @@ def set_clock_source(cfg, src):
     if src == "xtal_fs" and (is_pb(cfg) or is_tiny(cfg)):
         src = "xtal_lp"
     cfg["fuses"]["clock"] = src
-    if cfg["target"] == "nano":
+    if cfg["target"] in XTAL_BOARDS:
         return changed
     if xtal_pins(cfg) is None:                  # ATmega32U4: XTAL1 / XTAL2 are no port pins
         if src in CRYSTAL + ("ext",):
@@ -919,13 +952,13 @@ def default_config(target="nano"):
                 "sense": "falling"} for p in allp}
     if reset_pin(target):
         pins[reset_pin(target)]["func"] = "reset"
-    if target == "nano":
+    if target in XTAL_BOARDS:
         pins["PB6"]["func"], pins["PB7"]["func"] = "xtal1", "xtal2"
         # D0 / D1 are wired to the USB serial converter: the UART is ready to use
         pins["PD0"]["func"], pins["PD1"]["func"] = "uart_rx", "uart_tx"
     if target == "leonardo":                    # the USB serial with its RX / TX LEDs
         pins["PB0"]["func"], pins["PD5"]["func"] = "usb_rxled", "usb_txled"
-    f_cpu = 16_000_000 if target in ("nano", "leonardo") else 1_000_000
+    f_cpu = 16_000_000 if target in BOARDS else 1_000_000
     cfg = {
         "version": 1, "target": target, "pins": pins,
         "system": {"f_cpu": f_cpu, "wdt": "off", "wdt_timeout": "1S", "prr": True,
@@ -1615,13 +1648,13 @@ def check(cfg, f_cpu):
     tiny = is_tiny(cfg)
 
     def f(p):
-        return pins[p]["func"] if p in avail or (tg == "nano" and p in ("PB6", "PB7")) \
+        return pins[p]["func"] if p in avail or (tg in XTAL_BOARDS and p in ("PB6", "PB7")) \
             else "unused"
     fz = cfg["fuses"]
-    if tg in ("nano", "leonardo") and f_cpu != 16_000_000:
+    if tg in BOARDS and f_cpu != 16_000_000:
         out.append(("warning", f"The {BOARDS[tg][0]} runs at 16 MHz, the system clock is "
                     f"{fmt_hz(f_cpu)}."))
-    if tg in ("nano", "leonardo") and fz["clock"] not in CRYSTAL:
+    if tg in BOARDS and fz["clock"] not in CRYSTAL:
         out.append(("warning", f"Fuses: the {BOARDS[tg][0]} has a 16 MHz crystal; another "
                     "clock source stops the bootloader" +
                     (" and the USB." if tg == "leonardo" else ".")))
@@ -1670,9 +1703,16 @@ def check(cfg, f_cpu):
         out.append(("warning", f"The clock is divided by {clock_div(cfg)}, so the oscillator "
                     f"would have to give {fmt_hz(osc)}: switch CKDIV8 off (Fuses) or change "
                     "the clock prescaler."))
-    elif fz["clock"] == "xtal_lp" and osc > 16_000_000 and fam == "m328" and not is_pb(cfg):
+    elif fz["clock"] == "xtal_lp" and osc > 16_000_000 and fam == "m328" and not is_pb(cfg) \
+            and tg not in XTAL_BOARDS:          # the boards' crystal is fixed (16 MHz)
         out.append(("warning", "Fuses: a crystal above 16 MHz needs the full swing "
                     "oscillator."))
+    if fam == "m328" and tg not in BOARDS and f_cpu > 10_000_000 and fz["bod"] != "4.3":
+        # speed grades: 10 MHz at 2.7 V, 20 MHz at 4.5 V, linear between them
+        out.append(("warning", f"{fmt_hz(f_cpu)} needs a supply of at least "
+                    f"{2.7 + (f_cpu - 10_000_000) * 1.8 / 10_000_000:.1f} V (speed grades: "
+                    "10 MHz at 2.7 V, 20 MHz at 4.5 V). For a 5 V supply set the brown-out "
+                    "detection to 4.3 V (Fuses)."))
     if f_cpu > DEVICES[device_of(tg)][1]:
         out.append(("warning", f"The {device_name(cfg)} runs at "
                     f"{DEVICES[device_of(tg)][1] // 1_000_000} MHz at the most."))
@@ -1829,8 +1869,9 @@ def check(cfg, f_cpu):
         if t["clock"].startswith("ext") and f"t{n}" not in tf and n != 2:
             out.append(("warning", f"Timer{n} counts pin T{n} ({func_pin(cfg, f't{n}')}), "
                         "which is not assigned to it."))
-        if n == 2 and t["async"] and tg == "nano":
-            out.append(("error", "Timer2: the Nano has its 16 MHz crystal at TOSC1 / TOSC2."))
+        if n == 2 and t["async"] and tg in XTAL_BOARDS:
+            out.append(("error", f"Timer2: the {BOARDS[tg][0]} has its 16 MHz crystal at "
+                        "TOSC1 / TOSC2."))
         elif n == 2 and t["async"] and "tosc1" not in tf:
             out.append(("warning", "Timer2: the 32.768 kHz crystal needs TOSC1 / TOSC2 "
                         "(PB6 / PB7)."))
@@ -2479,7 +2520,7 @@ class _Gen:
         cc = _head("gpio.c", "Pins: directions, pull-ups, names, external and pin-change "
                    "interrupts")
         cc += ["#include <avr/io.h>", "#include <avr/interrupt.h>", '#include "gpio.h"', ""]
-        cc += _ub("includes", "") + ["", "/*", " * Pin  " + ("Nano" if self.tg == "nano"
+        cc += _ub("includes", "") + ["", "/*", " * Pin  " + ("Nano" if self.tg == "nano" else "Uno " if self.tg == "uno"
                                                            else "Board    " if self.u4
                                                            else "No. ") +
                                      " Name           Function"] + table + [" */", "",

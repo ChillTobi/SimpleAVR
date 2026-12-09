@@ -64,8 +64,9 @@ class PinView(QWidget):
     """Top view; a click on a pin (or its box) opens the pin's menu."""
     clicked = pyqtSignal(str, QPoint)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, mod=None):
         super().__init__(parent)
+        self.cg = mod or cg                     # the code generator module of the chip
         self.cfg = None
         self.sel = None
         self.hover = None
@@ -84,10 +85,12 @@ class PinView(QWidget):
     def _layout(self):
         self.items = []
         tg = self.cfg["target"]
-        if self.is_dip():
-            self._dip(cg.package(tg))
+        if self.cg.is_board(tg):
+            self._board()
+        elif self.is_dip():
+            self._dip(self.cg.package(tg))
         elif tg in ("tqfp32", "pb32"):
-            self._qfp(cg.package(tg))
+            self._qfp(self.cg.package(tg))
         else:
             self._board()
         r = QRectF()
@@ -118,7 +121,7 @@ class PinView(QWidget):
         self._add(pin, num, side, pad, box)
 
     def is_dip(self):
-        return self.cfg["target"] == "dip28" or cg.is_tiny(self.cfg)
+        return self.cfg["target"] == "dip28" or self.cg.is_tiny(self.cfg)
 
     def _dip(self, pkg):
         n = len(pkg) // 2
@@ -141,7 +144,7 @@ class PinView(QWidget):
 
     def _board(self):
         """An Arduino board: its header pins at the left and right."""
-        _, left, right = cg.BOARDS[self.cfg["target"]][:3]
+        _, left, right = self.cg.BOARDS[self.cfg["target"]][:3]
         n = max(len(left), len(right))
         w, h = 230, n * P + 110
         self.body = QRectF(0, 0, w, h)
@@ -158,17 +161,17 @@ class PinView(QWidget):
 
     # ── state of a pin ──
     def kind(self, pin):
-        if pin in cg.POWER_KIND:
-            return cg.POWER_KIND[pin]
-        return cg.FUNCS[self.cfg["pins"][pin]["func"]][2]
+        if pin in self.cg.POWER_KIND:
+            return self.cg.POWER_KIND[pin]
+        return self.cg.FUNCS[self.cfg["pins"][pin]["func"]][2]
 
     def text(self, pin):
-        if pin in cg.POWER_KIND:
+        if pin in self.cg.POWER_KIND:
             return {"5V": "5V", "3V3": "3.3V", "VIN": "VIN"}.get(pin, pin)
-        return box_text(self.cfg, pin)
+        return getattr(self.cg, "box_text", box_text)(self.cfg, pin)
 
     def clickable(self, pin):
-        return pin in cg.pin_funcs(self.cfg["target"])
+        return pin in self.cg.pin_funcs(self.cfg["target"])
 
     # ── painting ──
     def resizeEvent(self, e):
@@ -197,7 +200,7 @@ class PinView(QWidget):
         f = QFont(self.font())
         f.setPixelSize(11)
         p.setFont(f)
-        if cg.is_board(tg):
+        if self.cg.is_board(tg):
             self._paint_board(p)
         else:
             self._paint_chip(p, tg)
@@ -222,7 +225,7 @@ class PinView(QWidget):
             p.setBrush(QColor("#5b6470"))
             p.drawEllipse(QPointF(30, 30), 7, 7)
         small = b.height() < 200                     # DIP-8: the name across the body
-        self._chip_label(p, b.center(), cg.device_name(self.cfg),
+        self._chip_label(p, b.center(), self.cg.device_name(self.cfg),
                          0 if small else -90 if dip else 0, 16 if small else 18)
         fs = QFont(p.font())
         for it in self.items:
@@ -292,17 +295,17 @@ class PinView(QWidget):
         p.setFont(f)
         p.setPen(QColor("#a9b0b9"))
         p.drawText(QRectF(b.center().x() - 60, b.center().y() + 10, 120, 20), Qt.AlignCenter,
-                   cg.device_name(self.cfg))
+                   self.cg.device_name(self.cfg))
         p.setPen(QColor("#d6e6f5"))
         f.setPixelSize(13)
         p.setFont(f)
         p.drawText(QRectF(0, b.bottom() - 34, b.width(), 24), Qt.AlignCenter,
-                   "Arduino " + cg.BOARDS[tg][0])
+                   "Arduino " + self.cg.BOARDS[tg][0])
         # pads and header labels
         f.setPixelSize(11)
         f.setBold(False)
         for it in self.items:
-            col = cg.KIND_COLORS[self.kind(it["pin"])]
+            col = self.cg.KIND_COLORS[self.kind(it["pin"])]
             sel = it["pin"] == self.sel and self.clickable(it["pin"])
             p.setPen(QPen(QColor("#1ec8ff" if sel else "#d9b44a"), 3 if sel else 2))
             p.setBrush(QColor(col))
@@ -319,11 +322,11 @@ class PinView(QWidget):
     def _paint_box(self, p, it):
         pin = it["pin"]
         kind = self.kind(pin)
-        col = QColor(cg.KIND_COLORS[kind])
+        col = QColor(self.cg.KIND_COLORS[kind])
         box = it["box"]
         sel = pin == self.sel and self.clickable(pin)
         hov = pin == self.hover and self.clickable(pin)
-        if not cg.is_board(self.cfg["target"]):     # colour the pin itself too
+        if not self.cg.is_board(self.cfg["target"]):     # colour the pin itself too
             p.setPen(QPen(QColor("#5b6470"), 1))
             p.setBrush(col)
             p.drawRect(it["pad"])
@@ -342,7 +345,7 @@ class PinView(QWidget):
             r = QRectF(-box.width() / 2, -box.height() / 2, box.width(), box.height())
         f = QFont(p.font())
         f.setPixelSize(11)
-        f.setBold(pin in cg.POWER_KIND)
+        f.setBold(pin in self.cg.POWER_KIND)
         p.setFont(f)
         p.setPen(txt_col)
         clickable = self.clickable(pin)
@@ -407,14 +410,14 @@ class PinView(QWidget):
     def tooltip(self, it):
         pin, tg = it["pin"], self.cfg["target"]
         head = it["head"] + " - " if it["head"] else ""
-        if pin in cg.POWER_KIND:
-            return f"{head}{pin}" + (f" (pin {it['num']})" if not cg.is_board(tg) else "")
-        lines = [f"{head}{pin}" + (f", pin {it['num']}" if not cg.is_board(tg) else "") +
-                 f": {cg.pin_alt(tg, pin)}",
-                 cg.func_text(self.cfg, self.cfg['pins'][pin]['func'])]
-        if pin in cg.board_notes(tg):
-            lines.append(cg.board_notes(tg)[pin])
-        if pin == cg.reset_pin(self.cfg):
+        if pin in self.cg.POWER_KIND:
+            return f"{head}{pin}" + (f" (pin {it['num']})" if not self.cg.is_board(tg) else "")
+        lines = [f"{head}{pin}" + (f", pin {it['num']}" if not self.cg.is_board(tg) else "") +
+                 f": {self.cg.pin_alt(tg, pin)}",
+                 self.cg.func_text(self.cfg, self.cfg['pins'][pin]['func'])]
+        if pin in self.cg.board_notes(tg):
+            lines.append(self.cg.board_notes(tg)[pin])
+        if pin == self.cg.reset_pin(self.cfg):
             lines.append("A GPIO here needs the RSTDISBL fuse; after it is written, ISP "
                          "programming no longer works")
         return "\n".join(lines)
@@ -726,11 +729,18 @@ def page_shown(cfg, key):
 
 
 class CodeGenWindow(QWidget):
+    cg = cg                                     # the code generator module
+    PAGES = PAGES
+
+    @staticmethod
+    def page_shown(cfg, key):
+        return page_shown(cfg, key)
+
     def __init__(self, main, settings):
         super().__init__(None, Qt.Window)
         self.main = main
         self.s = settings
-        self.cfg = cg.default_config()
+        self.cfg = self.cg.default_config()
         self.path = None
         self.sel = None
         self.setWindowTitle("SimpleAVR - Code Generator")
@@ -758,7 +768,7 @@ class CodeGenWindow(QWidget):
         left = QWidget()
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
-        self.view = PinView()
+        self.view = PinView(mod=self.cg)
         self.view.clicked.connect(self._pin_menu)
         ll.addWidget(self.view, 1)
         self.legend = Legend()
@@ -772,7 +782,7 @@ class CodeGenWindow(QWidget):
         self.nav.setFixedWidth(130)
         self.stack = QStackedWidget()
         self.pages = {}
-        for key, text, _ in PAGES:
+        for key, text, _ in self.PAGES:
             QListWidgetItem(text, self.nav)
         self._build_pages()
         self.nav.currentRowChanged.connect(self._nav_changed)
@@ -831,23 +841,23 @@ class CodeGenWindow(QWidget):
         if prj is None:
             return
         self.save_config()
-        self.path = cg.config_path(prj.path)
+        self.path = self.cg.config_path(prj.path)
         board = (self.main._pstate().get("boot") or {}).get("board", "")
         device = prj.device.lower()
         if device == "atmega328p":
             target = "nano" if "Nano" in board else "dip28"
         else:
-            target = (cg.targets_for(device) or [("dip28", "")])[0][0]
+            target = (self.cg.targets_for(device) or [("dip28", "")])[0][0]
         fresh = not os.path.exists(self.path)
-        self.cfg = cg.default_config(target) if fresh else cg.load_config(self.path, target)
-        if cg.device_of(self.cfg["target"]) != cg.device_of(target):
-            self.cfg = cg.default_config(target)    # the project's chip was changed
+        self.cfg = self.cg.default_config(target) if fresh else self.cg.load_config(self.path, target)
+        if self.cg.device_of(self.cfg["target"]) != self.cg.device_of(target):
+            self.cfg = self.cg.default_config(target)    # the project's chip was changed
             fresh = True
         if fresh or self.cfg["system"]["f_cpu"] is None:
             f = prj.f_cpu(self.main.cfg())          # new: the project's clock
             self.cfg["system"]["f_cpu"] = f
-            self.cfg["fuses"] = cg.fuse_defaults(self.cfg["target"], f)
-            cg.set_clock_source(self.cfg, self.cfg["fuses"]["clock"])
+            self.cfg["fuses"] = self.cg.fuse_defaults(self.cfg["target"], f)
+            self.cg.set_clock_source(self.cfg, self.cfg["fuses"]["clock"])
         self.sel = None
         self.setWindowTitle("SimpleAVR - Code Generator")
         self._fill_targets()
@@ -855,20 +865,20 @@ class CodeGenWindow(QWidget):
 
     def _fill_targets(self):
         """The target list and the pages of the configuration's chip."""
-        dev = cg.device_of(self.cfg["target"])
+        dev = self.cg.device_of(self.cfg["target"])
         self.target.blockSignals(True)
         self.target.clear()
-        for v, t in cg.targets_for(dev):
+        for v, t in self.cg.targets_for(dev):
             self.target.addItem(t, v)
         self.target.blockSignals(False)
-        for i, (key, _, _) in enumerate(PAGES):
-            self.nav.item(i).setHidden(not page_shown(self.cfg, key))
-        self.legend.set_entries(cg.LEGEND_USB if cg.is_u4(self.cfg) else cg.LEGEND)
+        for i, (key, _, _) in enumerate(self.PAGES):
+            self.nav.item(i).setHidden(not self.page_shown(self.cfg, key))
+        self.legend.set_entries(self.cg.LEGEND_USB if self.cg.is_u4(self.cfg) else self.cg.LEGEND)
         if self.nav.currentItem() is not None and self.nav.currentItem().isHidden():
             self.nav.setCurrentRow(1)
         d = self.main.device() if hasattr(self.main, "device") else None
         ok = d is not None and d.name.lower() == dev
-        self.dev_info.setText(cg.device_text(dev, d.flash_size if ok else None,
+        self.dev_info.setText(self.cg.device_text(dev, d.flash_size if ok else None,
                                              d.sram_size if ok else None,
                                              d.eeprom_size if ok else None) +
                               ("    Assembler project: .S files" if self.lang() == "asm"
@@ -879,8 +889,8 @@ class CodeGenWindow(QWidget):
         prj = self.main.project
         if prj is None:
             return
-        if self.path != cg.config_path(prj.path) or \
-                cg.device_of(self.cfg["target"]) != prj.device.lower():
+        if self.path != self.cg.config_path(prj.path) or \
+                self.cg.device_of(self.cfg["target"]) != prj.device.lower():
             self.load_project()
         else:
             self._fill_targets()                    # the language may have changed
@@ -898,7 +908,7 @@ class CodeGenWindow(QWidget):
     def save_config(self):
         if self.path:
             try:
-                cg.save_config(self.path, self.cfg)
+                self.cg.save_config(self.path, self.cfg)
             except OSError as e:
                 self.status.setText(f"Cannot save the settings: {e}")
 
@@ -921,8 +931,8 @@ class CodeGenWindow(QWidget):
         self.target.setCurrentIndex(self.target.findData(self.cfg["target"]))
         self.target.blockSignals(False)
         pf = self.project_f_cpu()
-        self.clock.setText(f"System clock {cg.fmt_hz(self.f_cpu)}" + (
-            f"  (the project's F_CPU is {cg.fmt_hz(pf)}: Generate sets it)"
+        self.clock.setText(f"System clock {self.cg.fmt_hz(self.f_cpu)}" + (
+            f"  (the project's F_CPU is {self.cg.fmt_hz(pf)}: Generate sets it)"
             if pf is not None and pf != self.f_cpu else ""))
         self.view.sel = self.sel
         self.view.set_config(self.cfg)
@@ -930,18 +940,18 @@ class CodeGenWindow(QWidget):
             if isinstance(p, Page):
                 p.refresh()
         self._pin_page_refresh()
-        for i, (key, text, col) in enumerate(PAGES):
+        for i, (key, text, col) in enumerate(self.PAGES):
             it = self.nav.item(i)
             if col is None:
                 it.setIcon(QIcon())
                 continue
-            on = key in ("system", "fuses") or cg.used(self.cfg, key)
-            c = cg.KIND_COLORS.get(col, col)
+            on = key in ("system", "fuses") or self.cg.used(self.cfg, key)
+            c = self.cg.KIND_COLORS.get(col, col)
             it.setIcon(QIcon(swatch(c if on else "#2b3038", 10)))
             f = it.font()
             f.setBold(on and key not in ("system", "fuses"))
             it.setFont(f)
-        issues = cg.check(self.cfg, self.f_cpu)
+        issues = self.cg.check(self.cfg, self.f_cpu)
         html = []
         for lv, t in issues:
             col = ui.COLOR_ERROR if lv == "error" else ui.COLOR_WARNING
@@ -963,13 +973,13 @@ class CodeGenWindow(QWidget):
         if t == "nano":
             pins["PB6"]["func"], pins["PB7"]["func"] = "xtal1", "xtal2"
             self.cfg["timer2"]["async"] = False
-        if self.sel and self.sel not in cg.target_pins(t):
+        if self.sel and self.sel not in self.cg.target_pins(t):
             self.sel = None
         self.refresh()
 
     def _nav_changed(self, row):
         self.stack.setCurrentIndex(row)
-        if PAGES[row][0] == "code":
+        if self.PAGES[row][0] == "code":
             self._update_preview()
 
     # ── pins ──
@@ -982,12 +992,12 @@ class CodeGenWindow(QWidget):
         pc = self.cfg["pins"][pin]
         cur = pc["func"]
         tg = self.cfg["target"]
-        head = m.addAction(f"{pin}" + (f"  ({cg.board_name(tg, pin)})" if cg.is_board(tg) else
-                                       f"  (pin {cg.pin_number(tg, pin)})"))
+        head = m.addAction(f"{pin}" + (f"  ({self.cg.board_name(tg, pin)})" if self.cg.is_board(tg) else
+                                       f"  (pin {self.cg.pin_number(tg, pin)})"))
         head.setEnabled(False)
         m.addSeparator()
         entries = []
-        for fid in cg.pin_functions(tg, pin):
+        for fid in self.cg.pin_functions(tg, pin):
             if fid == "gpio_in":
                 entries += [("gpio_in", False, None, "GPIO input"),
                             ("gpio_in", True, None, "GPIO input, pull-up")]
@@ -995,7 +1005,7 @@ class CodeGenWindow(QWidget):
                 entries += [("gpio_out", None, 0, "GPIO output"),
                             ("gpio_out", None, 1, "GPIO output, starts high")]
             else:
-                entries.append((fid, None, None, cg.func_text(self.cfg, fid)))
+                entries.append((fid, None, None, self.cg.func_text(self.cfg, fid)))
         last_kind = None
         for fid, pull, level, text in entries:
             kind = "gpio" if fid.startswith("gpio") else "unused" if fid == "unused" else "per"
@@ -1013,22 +1023,22 @@ class CodeGenWindow(QWidget):
         m.exec_(pos)
 
     def _set_pin(self, pin, fid, pull=None, level=None):
-        changed = cg.assign(self.cfg, pin, fid)
+        changed = self.cg.assign(self.cfg, pin, fid)
         if pull is not None:
             self.cfg["pins"][pin]["pull"] = pull
         if level is not None:
             self.cfg["pins"][pin]["level"] = level
         others = sorted(changed - {pin})
-        self.status.setText(f"{pin}: {cg.func_text(self.cfg, fid)}" +
+        self.status.setText(f"{pin}: {self.cg.func_text(self.cfg, fid)}" +
                             (f"; also changed: {', '.join(others)}" if others else ""))
         self.refresh()
 
     def _show_page(self, key):
-        self.nav.setCurrentRow([k for k, _, _ in PAGES].index(key))
+        self.nav.setCurrentRow([k for k, _, _ in self.PAGES].index(key))
 
     # ── pages ──
     def _build_pages(self):
-        for key, text, _ in PAGES:
+        for key, text, _ in self.PAGES:
             w = getattr(self, f"_page_{key}")()
             self.pages[key] = w
             self.stack.addWidget(_wrap(w) if isinstance(w, Page) or key == "pin" else w)
@@ -1067,7 +1077,7 @@ class CodeGenWindow(QWidget):
                                                                    self.pin_level.currentData()))
         self.pin_sense = QComboBox()
         self.pin_sense.setFixedWidth(FIELD_W)
-        for v, t, _ in cg.SENSES:
+        for v, t, _ in self.cg.SENSES:
             self.pin_sense.addItem(t, v)
         self.pin_sense.activated.connect(lambda _i: self._pin_opt("sense",
                                                                    self.pin_sense.currentData()))
@@ -1095,7 +1105,7 @@ class CodeGenWindow(QWidget):
 
     def _pin_page_refresh(self):
         pin = self.sel
-        on = pin is not None and pin in cg.target_pins(self.cfg["target"])
+        on = pin is not None and pin in self.cg.target_pins(self.cfg["target"])
         for l, wid in self.pin_rows:
             l.setVisible(on)
             wid.setVisible(on)
@@ -1110,14 +1120,14 @@ class CodeGenWindow(QWidget):
         tg = self.cfg["target"]
         pc = self.cfg["pins"][pin]
         f = pc["func"]
-        self.pin_title.setText(f"{pin}" + (f" - {cg.BOARDS[tg][0]} {cg.board_name(tg, pin, '?')}"
-                                           if cg.is_board(tg) else
-                                           f" - pin {cg.pin_number(tg, pin)}"))
-        self.pin_alt.setText(cg.pin_alt(tg, pin))
+        self.pin_title.setText(f"{pin}" + (f" - {self.cg.BOARDS[tg][0]} {self.cg.board_name(tg, pin, '?')}"
+                                           if self.cg.is_board(tg) else
+                                           f" - pin {self.cg.pin_number(tg, pin)}"))
+        self.pin_alt.setText(self.cg.pin_alt(tg, pin))
         self.pin_func.blockSignals(True)
         self.pin_func.clear()
-        for fid in cg.pin_functions(tg, pin):
-            self.pin_func.addItem(QIcon(swatch(func_color(fid))), cg.func_text(self.cfg, fid),
+        for fid in self.cg.pin_functions(tg, pin):
+            self.pin_func.addItem(QIcon(swatch(func_color(fid))), self.cg.func_text(self.cfg, fid),
                                   fid)
         self.pin_func.setCurrentIndex(max(0, self.pin_func.findData(f)))
         self.pin_func.setEnabled(True)
@@ -1128,13 +1138,13 @@ class CodeGenWindow(QWidget):
         self.pin_name.setEnabled(name_ok)
         self.pin_level.setCurrentIndex(int(pc["level"]))
         self.pin_sense.setCurrentIndex(max(0, self.pin_sense.findData(pc["sense"])))
-        per = cg.FUNCS[f][3]
-        tiny = cg.is_tiny(self.cfg)
+        per = self.cg.FUNCS[f][3]
+        tiny = self.cg.is_tiny(self.cfg)
         pull_ok = f in ("gpio_in", "int0", "int1", "int2", "int3", "int6", "t0", "t1", "t3",
                         "t4", "icp1", "icp3",
                         "icp4", "uart_rx", "uart1_rx") or \
             (f.endswith("_miso") and (tiny or self.cfg[per]["role"] == "master"))
-        pc_ok = f == "gpio_in" and cg.pcint_info(self.cfg, pin) is not None
+        pc_ok = f == "gpio_in" and self.cg.pcint_info(self.cfg, pin) is not None
         for wid, val, vis in ((self.pin_pull, pc["pull"], pull_ok),
                               (self.pin_pcint, pc["pcint"], pc_ok)):
             wid.blockSignals(True)
@@ -1147,17 +1157,17 @@ class CodeGenWindow(QWidget):
         self.pin_rows[3][0].setEnabled(exint)
         self.pin_sense.setEnabled(exint)
         notes = []
-        if pin in cg.board_notes(tg):
-            notes.append(f"{cg.BOARDS[tg][0]}: {cg.board_notes(tg)[pin]}.")
+        if pin in self.cg.board_notes(tg):
+            notes.append(f"{self.cg.BOARDS[tg][0]}: {self.cg.board_notes(tg)[pin]}.")
         if f in ("gpio_in", "gpio_out"):
-            nm = pc["label"].strip() or cg.default_name(tg, pin)
+            nm = pc["label"].strip() or self.cg.default_name(tg, pin)
             notes.append(f"gpio.h: {nm}_read()" + (f", {nm}_high(), {nm}_low(), "
                                                     f"{nm}_toggle()" if f == "gpio_out" else ""))
         if f.startswith("adc"):
             notes.append(f"adc.h: ADC_CH_{(pc['label'].strip() or f).upper()}")
-        if f == "gpio_in" and cg.pcint_info(self.cfg, pin) is None:
-            notes.append(f"No pin-change interrupt at {pin} on the {cg.device_name(self.cfg)}.")
-        if pin == cg.reset_pin(self.cfg):
+        if f == "gpio_in" and self.cg.pcint_info(self.cfg, pin) is None:
+            notes.append(f"No pin-change interrupt at {pin} on the {self.cg.device_name(self.cfg)}.")
+        if pin == self.cg.reset_pin(self.cfg):
             notes.append("A GPIO here sets the RSTDISBL fuse (Fuses tab). Once it is written, "
                          "the chip can no longer be programmed by ISP (only high-voltage "
                          "programming) and has no reset pin.")
@@ -1180,10 +1190,10 @@ class CodeGenWindow(QWidget):
     def _use(self, per):
         """get / put of a page's 'Use' check box."""
         def get(c):
-            return cg.used(c, per)
+            return self.cg.used(c, per)
 
         def put(c, on):
-            changed, busy = cg.switch(c, per, on)
+            changed, busy = self.cg.switch(c, per, on)
             msg = []
             if changed:
                 msg.append("pins: " + ", ".join(sorted(changed)))
@@ -1200,37 +1210,37 @@ class CodeGenWindow(QWidget):
         p.section("Clock")
         def put_clock(c, v):
             c["system"]["f_cpu"] = v
-            if c["fuses"]["clock"] in cg.CRYSTAL + ("ext",):
-                cg._no_ckdiv8(c)
+            if c["fuses"]["clock"] in self.cg.CRYSTAL + ("ext",):
+                self.cg._no_ckdiv8(c)
         p.spin("System clock (F_CPU)", d, "f_cpu", 1000, 32_000_000, " Hz", group=True,
                put=put_clock)
 
         def clock_hint(c):
             f = c["system"]["f_cpu"]
-            want, txt = cg.fuse_clock(c)
-            src = dict(cg.clock_sources(c)).get(c["fuses"]["clock"], "")
+            want, txt = self.cg.fuse_clock(c)
+            src = dict(self.cg.clock_sources(c)).get(c["fuses"]["clock"], "")
             out = []
             if f > 8_000_000:
                 bad = c["fuses"]["clock"] in ("rc8", "rc4", "rc128")
-                x5 = cg.family(c) == "x5"
+                x5 = self.cg.family(c) == "x5"
                 out.append((f"<span style='color:{ui.COLOR_WARNING}'>" if bad else "<span>") +
                            "Above 8 MHz only " + ("the PLL (16 MHz), " if x5 else "") +
                            "an external crystal or an external clock can be used (the "
                            "internal oscillator gives 8 MHz).</span>")
             out.append(f"Clock source (Fuses): {src}; oscillator "
-                       f"{cg.fmt_hz(cg.oscillator(c))}" +
-                       (f", the fuses give {cg.fmt_hz(want)}" if want is not None else "") + ".")
+                       f"{self.cg.fmt_hz(self.cg.oscillator(c))}" +
+                       (f", the fuses give {self.cg.fmt_hz(want)}" if want is not None else "") + ".")
             pf = self.project_f_cpu()
             if pf is not None and pf != f:
-                out.append(f"The project's F_CPU is {cg.fmt_hz(pf)}; Generate sets it to "
-                           f"{cg.fmt_hz(f)}.")
+                out.append(f"The project's F_CPU is {self.cg.fmt_hz(pf)}; Generate sets it to "
+                           f"{self.cg.fmt_hz(f)}.")
             return "<br>".join(out)
         p.info(clock_hint)
         p.combo("Clock prescaler (CLKPR)", d, "clkpr",
                 lambda c: [("fuse", "As the fuses set it (CKDIV8)")] +
-                [(str(k), f"Oscillator / {k}" + (f" = {cg.fmt_hz(cg.oscillator(c) / k)}"
+                [(str(k), f"Oscillator / {k}" + (f" = {self.cg.fmt_hz(self.cg.oscillator(c) / k)}"
                                                  if c["system"]["clkpr"] != "fuse" else ""))
-                 for k in cg.CLKPR_DIVS],
+                 for k in self.cg.CLKPR_DIVS],
                 tip="system_init() writes CLKPR; the system clock above is the divided clock")
         rc = lambda c: c["fuses"]["clock"] in ("rc8", "rc4", "pll")      # noqa: E731
         p.check("Calibrate the internal oscillator (OSCCAL)", d, "osccal", en=rc)
@@ -1238,33 +1248,33 @@ class CodeGenWindow(QWidget):
                en=lambda c: c["system"]["osccal"] and rc(c))
         p.section("Brown-out and sleep")
         p.combo("Brown-out level (fuse)", lambda c: c["fuses"], "bod",
-                lambda c: list(cg.bod_levels(c)))
-        p.combo("Sleep function", d, "sleep", cg.sleep_modes,
+                lambda c: list(self.cg.bod_levels(c)))
+        p.combo("Sleep function", d, "sleep", self.cg.sleep_modes,
                 tip="system_sleep() sleeps in this mode until an interrupt wakes the chip")
         p.check("Brown-out detection off while sleeping (BODS)", d, "bods",
                 en=lambda c: c["system"]["sleep"] != "none",
-                vis=lambda c: cg.family(c) not in ("2313", "u4"))
+                vis=lambda c: self.cg.family(c) not in ("2313", "u4"))
         p.section("Watchdog")
         p.combo("Watchdog", d, "wdt", [("off", "Off"), ("reset", "Reset"),
                                        ("int", "Interrupt"),
                                        ("int_reset", "Interrupt, then reset")])
-        p.combo("Watchdog timeout", d, "wdt_timeout", list(cg.WDT_TIMEOUTS),
+        p.combo("Watchdog timeout", d, "wdt_timeout", list(self.cg.WDT_TIMEOUTS),
                 en=lambda c: c["system"]["wdt"] != "off")
         p.section("Control")
         p.check("Switch off the clocks of unused parts (PRR)", d, "prr",
-                vis=lambda c: bool(cg.prr_map(c)))
+                vis=lambda c: bool(self.cg.prr_map(c)))
         p.check("Pull-ups on the unused pins", d, "unused_pullup",
                 tip="Unused pins should not float; the internal pull-up gives them a level")
         p.check("All pull-ups off (PUD in MCUCR)", d, "pud")
         p.check("debugWIRE data register: send bytes to the debugger (DWDR)", d, "dwdr",
                 tip="system_dw_write() / system_dw_puts(); only while debugWIRE is on",
-                vis=lambda c: cg.family(c) not in ("2313", "u4"))
+                vis=lambda c: self.cg.family(c) not in ("2313", "u4"))
         p.check("Interrupts on at the end of system_init() (sei)", d, "sei")
         p.check("Write main.c / main.S (calls system_init(); its user code stays)", d, "main",
                 tip="main.S in an assembler project. A main file that was not generated is "
                 "kept as .bak")
         p.info(lambda c: "Files: board.h, " + ", ".join(
-            f"{m}{self.ext()}/.h" for m in ["system"] + cg.modules(c, self.lang())) + (
+            f"{m}{self.ext()}/.h" for m in ["system"] + self.cg.modules(c, self.lang())) + (
             f", main{self.ext()}" if c["system"]["main"] else ""))
         return p
 
@@ -1275,35 +1285,35 @@ class CodeGenWindow(QWidget):
         d = lambda c: c["fuses"]
 
         def put_clock(c, v):
-            ch = cg.set_clock_source(c, v)
+            ch = self.cg.set_clock_source(c, v)
             if ch:
-                self.status.setText(f"Clock source: {dict(cg.clock_sources(c)).get(v, v)}; pins: "
+                self.status.setText(f"Clock source: {dict(self.cg.clock_sources(c)).get(v, v)}; pins: "
                                     f"{', '.join(sorted(ch))}")
         p.section("Clock")
-        p.combo("Clock source", d, "clock", cg.clock_sources, put=put_clock,
+        p.combo("Clock source", d, "clock", self.cg.clock_sources, put=put_clock,
                 en=lambda c: c["target"] != "nano",
                 tip="ATmega328P: low power crystal up to 16 MHz, full swing up to 20 MHz; "
                     "ATmega328PB and the ATtinies: one crystal oscillator up to 20 MHz. A "
                     "crystal takes XTAL1 / XTAL2, an external clock XTAL1. ATtiny25/45/85: "
                     "the PLL gives 16 MHz from the internal RC.")
-        p.combo("Start-up time", d, "sut", list(cg.SUTS))
+        p.combo("Start-up time", d, "sut", list(self.cg.SUTS))
         p.check("Divide the clock by 8 (CKDIV8)", d, "ckdiv8")
-        p.check(lambda c: f"Clock output on {cg.CKOUT_PIN[cg.family(c)]} (CKOUT)", d, "ckout")
+        p.check(lambda c: f"Clock output on {self.cg.CKOUT_PIN[self.cg.family(c)]} (CKOUT)", d, "ckout")
         p.check("Clock failure detection: internal 1 MHz when the crystal stops (CFD)", d,
-                "cfd", en=lambda c: c["fuses"]["clock"] in cg.CRYSTAL + ("ext",),
-                tip="ATmega328PB; system.c gets the CFD interrupt", vis=cg.is_pb)
-        mega = lambda c: not cg.is_tiny(c)                  # noqa: E731
+                "cfd", en=lambda c: c["fuses"]["clock"] in self.cg.CRYSTAL + ("ext",),
+                tip="ATmega328PB; system.c gets the CFD interrupt", vis=self.cg.is_pb)
+        mega = lambda c: not self.cg.is_tiny(c)                  # noqa: E731
         p.section("Brown-out, boot, reset")
-        p.combo("Brown-out level", d, "bod", lambda c: list(cg.bod_levels(c)))
-        p.combo("Boot section", d, "bootsz", list(cg.BOOTSZ), vis=mega)
+        p.combo("Brown-out level", d, "bod", lambda c: list(self.cg.bod_levels(c)))
+        p.combo("Boot section", d, "bootsz", list(self.cg.BOOTSZ), vis=mega)
         p.check("Start at the boot section (BOOTRST)", d, "bootrst", vis=mega)
         p.check("Self-programming (SELFPRGEN: SPM from the application)", d, "selfprgen",
-                vis=cg.is_tiny)
+                vis=self.cg.is_tiny)
         p.check("Keep the EEPROM at a chip erase (EESAVE)", d, "eesave")
         p.check("Watchdog always on (WDTON)", d, "wdton")
-        has_rst = lambda c: cg.reset_pin(c) is not None     # noqa: E731  (not the 32U4)
+        has_rst = lambda c: self.cg.reset_pin(c) is not None     # noqa: E731  (not the 32U4)
         p.check("debugWIRE on (DWEN)", d, "dwen", vis=has_rst)
-        u4 = cg.is_u4
+        u4 = self.cg.is_u4
         p.check("JTAG on (JTAGEN; takes PF4..PF7 until system_init() sets JTD)", d, "jtagen",
                 vis=u4)
         p.check("On-chip debugging over JTAG (OCDEN)", d, "ocden", vis=u4,
@@ -1312,21 +1322,21 @@ class CodeGenWindow(QWidget):
                 vis=u4)
 
         def put_rst(c, on):
-            cg.assign(c, cg.reset_pin(c), "gpio_in" if on else "reset")
-        p.check(lambda c: f"Reset pin off, {cg.reset_pin(c)} is a GPIO (RSTDISBL)", d, None,
-                get=lambda c: has_rst(c) and c["pins"][cg.reset_pin(c)]["func"] != "reset",
+            self.cg.assign(c, self.cg.reset_pin(c), "gpio_in" if on else "reset")
+        p.check(lambda c: f"Reset pin off, {self.cg.reset_pin(c)} is a GPIO (RSTDISBL)", d, None,
+                get=lambda c: has_rst(c) and c["pins"][self.cg.reset_pin(c)]["func"] != "reset",
                 put=put_rst,
                 vis=has_rst)
         p.check("ISP programming on (SPIEN; ISP cannot change it)", d, None,
                 get=lambda c: True, put=lambda c, v: None, en=lambda c: False)
 
         def info(c):
-            lo, hi, ex = cg.fuse_bytes(c)
-            want, txt = cg.fuse_clock(c)
+            lo, hi, ex = self.cg.fuse_bytes(c)
+            want, txt = self.cg.fuse_clock(c)
             return (f"<span style='font-size:11pt'><b>LOW 0x{lo:02X} &nbsp; HIGH 0x{hi:02X} "
                     f"&nbsp; EXTENDED 0x{ex:02X}</b></span><br>Clock: {txt}" +
-                    (f" = {cg.fmt_hz(want)}" if want is not None else
-                     f", oscillator {cg.fmt_hz(cg.oscillator(c))}"))
+                    (f" = {self.cg.fmt_hz(want)}" if want is not None else
+                     f", oscillator {self.cg.fmt_hz(self.cg.oscillator(c))}"))
         p.info(info)
         p.buttons(ui.fixed_button("Read from chip", self._read_fuses, None,
                                   "Read the fuses with the programmer and show them here"),
@@ -1352,20 +1362,20 @@ class CodeGenWindow(QWidget):
         order = self._fuse_order()
         if order is None:
             return
-        lo, hi, ex = cg.fuse_bytes(self.cfg)
+        lo, hi, ex = self.cg.fuse_bytes(self.cfg)
         byname = {"LOW": lo, "HIGH": hi, "EXTENDED": ex}
         vals = [0xFF] * (max(o for _, o in order) + 1)
         for name, off in order:
             vals[off] = byname.get(name, 0xFF)
         warn = []
-        rp = cg.reset_pin(self.cfg)
+        rp = self.cg.reset_pin(self.cfg)
         if rp is not None and self.cfg["pins"][rp]["func"] != "reset":
             warn.append("RSTDISBL: the reset pin goes off and ISP programming stops working "
                         "(only high-voltage programming can undo it).")
         if self.cfg["fuses"]["dwen"]:
             warn.append("DWEN: debugWIRE takes the reset pin; ISP works again only after "
                         "debugWIRE is switched off.")
-        if self.cfg["fuses"]["clock"] in cg.CRYSTAL + ("ext",):
+        if self.cfg["fuses"]["clock"] in self.cg.CRYSTAL + ("ext",):
             warn.append("The clock source needs a crystal / clock at XTAL1; without one the "
                         "chip stops answering.")
         text = (f"Write the fuses LOW 0x{lo:02X}, HIGH 0x{hi:02X}, EXTENDED 0x{ex:02X} with "
@@ -1388,20 +1398,20 @@ class CodeGenWindow(QWidget):
                 self.status.setText("The fuses could not be read: see the Program output.")
                 return
             byname = {n: vals[o] for n, o in order if o < len(vals)}
-            f, rstdisbl, note = cg.fuses_from_bytes(byname.get("LOW", 0xFF),
+            f, rstdisbl, note = self.cg.fuses_from_bytes(byname.get("LOW", 0xFF),
                                                     byname.get("HIGH", 0xFF),
                                                     byname.get("EXTENDED", 0xFF),
-                                                    cg.is_pb(self.cfg), cg.family(self.cfg))
+                                                    self.cg.is_pb(self.cfg), self.cg.family(self.cfg))
             self.cfg["fuses"].update(f)
             self.cfg["system"]["clkpr"] = "fuse"
-            cg.set_clock_source(self.cfg, f["clock"])
-            rp = cg.reset_pin(self.cfg)
+            self.cg.set_clock_source(self.cfg, f["clock"])
+            rp = self.cg.reset_pin(self.cfg)
             cur = self.cfg["pins"][rp]["func"] if rp is not None else "reset"
             if rstdisbl and cur == "reset" and rp is not None:
-                cg.assign(self.cfg, rp, "gpio_in")
+                self.cg.assign(self.cfg, rp, "gpio_in")
             elif not rstdisbl and cur != "reset":
-                cg.assign(self.cfg, rp, "reset")
-            want, _ = cg.fuse_clock(self.cfg)
+                self.cg.assign(self.cfg, rp, "reset")
+            want, _ = self.cg.fuse_clock(self.cfg)
             if want is not None:
                 self.cfg["system"]["f_cpu"] = want
             self.status.setText("Fuses read: " + "  ".join(f"{n} 0x{v:02X}"
@@ -1417,14 +1427,14 @@ class CodeGenWindow(QWidget):
         nm = "UART" if per == "uart" else "UART1"
 
         def intro(c):
-            fp = lambda f: cg.func_pin(c, f)            # noqa: E731
-            usart = "USART" if cg.is_tiny(c) else f"USART{k}"
+            fp = lambda f: self.cg.func_pin(c, f)            # noqa: E731
+            usart = "USART" if self.cg.is_tiny(c) else f"USART{k}"
             t = (f"{per}.c / {per}.h ({usart}): RXD at {fp(pre + '_rx')}, TXD at "
                  f"{fp(pre + '_tx')}" +
                  (" (on the Nano also the USB serial)" if c["target"] == "nano" else
                   " (Leonardo D0, D1: Serial1; the USB serial is on the USB page)"
                   if c["target"] == "leonardo" else ""))
-            if cg.has_func(c, xck):
+            if self.cg.has_func(c, xck):
                 t += f". As SPI master: XCK at {fp(xck)} is SCK, TXD MOSI, RXD MISO."
             else:
                 t += ". This USART has no SPI master mode."
@@ -1433,22 +1443,22 @@ class CodeGenWindow(QWidget):
         d = lambda c: c[per]
         g, s = self._use(per)
         p.check(f"Use the {nm} (takes its pins)", d, None, get=g, put=s)
-        on = lambda c: cg.used(c, per)
-        asy = lambda c: on(c) and not cg.mspim(c, per)
-        spi = lambda c: on(c) and cg.mspim(c, per)
-        has_spi = lambda c: cg.has_func(c, xck)
+        on = lambda c: self.cg.used(c, per)
+        asy = lambda c: on(c) and not self.cg.mspim(c, per)
+        spi = lambda c: on(c) and self.cg.mspim(c, per)
+        has_spi = lambda c: self.cg.has_func(c, xck)
         p.combo("Mode", d, "mode", [("async", "Asynchronous (UART)"),
                                     ("mspim", "SPI master (MSPIM)")], en=on, vis=has_spi,
-                put=lambda c, v: self._report(f"{nm} mode", *cg.set_uart_mode(c, per, v)))
+                put=lambda c, v: self._report(f"{nm} mode", *self.cg.set_uart_mode(c, per, v)))
         p.section("Asynchronous")
-        p.edit_combo("Baud rate", d, "baud", cg.BAUDS, "", en=asy)
+        p.edit_combo("Baud rate", d, "baud", self.cg.BAUDS, "", en=asy)
         p.combo("Data bits", d, "bits", [(b, str(b)) for b in (5, 6, 7, 8)], en=asy)
         p.combo("Parity", d, "parity", [("none", "None"), ("even", "Even"), ("odd", "Odd")],
                 en=asy)
         p.combo("Stop bits", d, "stop", [(1, "1"), (2, "2")], en=asy)
         sizes = [(n, f"{n} bytes") for n in (8, 16, 32, 64, 128, 256)]
-        rx = lambda c: asy(c) and f"{pre}_rx" in cg.funcs_of(c, per)
-        tx = lambda c: asy(c) and f"{pre}_tx" in cg.funcs_of(c, per)
+        rx = lambda c: asy(c) and f"{pre}_rx" in self.cg.funcs_of(c, per)
+        tx = lambda c: asy(c) and f"{pre}_tx" in self.cg.funcs_of(c, per)
         p.check("Receive with interrupt into a buffer", d, "rx_irq", en=rx)
         p.combo("Receive buffer", d, "rx_buf", sizes, en=lambda c: rx(c) and c[per]["rx_irq"])
         p.check("Send from a buffer with interrupt", d, "tx_irq", en=tx)
@@ -1467,12 +1477,12 @@ class CodeGenWindow(QWidget):
         def info(c):
             if not on(c):
                 return ""
-            ub = "UBRR" if cg.is_tiny(c) else f"UBRR{k}"
-            if cg.mspim(c, per):
-                ubrr, real = cg.mspim_divider(self.f_cpu, c[per]["spi_freq"])
-                return (f"{ub} = {ubrr}: SCK {cg.fmt_hz(real)}. {per}_spi_transfer(), "
+            ub = "UBRR" if self.cg.is_tiny(c) else f"UBRR{k}"
+            if self.cg.mspim(c, per):
+                ubrr, real = self.cg.mspim_divider(self.f_cpu, c[per]["spi_freq"])
+                return (f"{ub} = {ubrr}: SCK {self.cg.fmt_hz(real)}. {per}_spi_transfer(), "
                         f"{per}_spi_transfer_buf(); chip selects are GPIO outputs.")
-            ubrr, u2x, err = cg.uart_divider(self.f_cpu, c[per]["baud"])
+            ubrr, u2x, err = self.cg.uart_divider(self.f_cpu, c[per]["baud"])
             return (f"{ub} = {ubrr}{', U2X' if u2x else ''}: "
                     f"{self.f_cpu / ((8 if u2x else 16) * (ubrr + 1)):.0f} baud, "
                     f"error {err:+.2f} %")
@@ -1489,35 +1499,35 @@ class CodeGenWindow(QWidget):
         nm = per.upper()
 
         def intro(c):
-            fp = lambda x: cg.func_pin(c, f"{per}_{x}")     # noqa: E731
-            if cg.is_tiny(c):
+            fp = lambda x: self.cg.func_pin(c, f"{per}_{x}")     # noqa: E731
+            if self.cg.is_tiny(c):
                 return (f"{per}.c / {per}.h on the USI (three-wire mode): USCK {fp('sck')}, "
                         f"DO {fp('mosi')} (MOSI as master), DI {fp('miso')} (MISO as master). "
                         "No SS: chip selects are GPIO outputs with a name; the master's clock "
                         "comes from a software loop. The USI does SPI or I2C, not both.")
             return (f"{per}.c / {per}.h: SCK {fp('sck')}, MOSI {fp('mosi')}, MISO "
                     f"{fp('miso')}, SS {fp('ss')}. More chip selects: GPIO outputs with a name.")
-        p = Page(self, lambda c: "SPI (USI)" if cg.is_tiny(c) else nm, intro)
+        p = Page(self, lambda c: "SPI (USI)" if self.cg.is_tiny(c) else nm, intro)
         d = lambda c: c[per]
         g, s = self._use(per)
-        p.check(lambda c: f"Use the {nm} (takes USCK, DO, DI)" if cg.is_tiny(c) else
+        p.check(lambda c: f"Use the {nm} (takes USCK, DO, DI)" if self.cg.is_tiny(c) else
                 f"Use the {nm} (takes SCK, MOSI, MISO, SS)", d, None, get=g, put=s)
-        on = lambda c: cg.used(c, per)
-        mega = lambda c: not cg.is_tiny(c)
+        on = lambda c: self.cg.used(c, per)
+        mega = lambda c: not self.cg.is_tiny(c)
         p.combo("Role", d, "role", [("master", "Master"), ("slave", "Slave")], en=on)
         p.combo("Mode", d, "mode", [(0, "0 (CPOL 0, CPHA 0)"), (1, "1 (CPOL 0, CPHA 1)"),
                                     (2, "2 (CPOL 1, CPHA 0)"), (3, "3 (CPOL 1, CPHA 1)")], en=on)
         p.combo("Bit order", d, "order", [("msb", "MSB first"), ("lsb", "LSB first")], en=on,
                 tip="The USI shifts MSB first; LSB first turns the bytes around in software")
         p.combo("Clock", d, "div",
-                lambda c: [(k, f"{cg.fmt_hz(self.f_cpu / k)} (clock / {k})")
-                           for k in sorted(cg.SPI_DIVS)],
+                lambda c: [(k, f"{self.cg.fmt_hz(self.f_cpu / k)} (clock / {k})")
+                           for k in sorted(self.cg.SPI_DIVS)],
                 en=lambda c: on(c) and c[per]["role"] == "master", vis=mega)
         p.check("Interrupt when a transfer is complete", d, "irq",
                 en=lambda c: on(c) and c[per]["role"] == "master", vis=mega)
         p.info(lambda c: "" if not on(c) else
                (f"Master: {per}_transfer(), {per}_transfer_buf()" +
-                ("." if cg.is_tiny(c) else f", {per}_select() / {per}_deselect() when SS is "
+                ("." if self.cg.is_tiny(c) else f", {per}_select() / {per}_deselect() when SS is "
                  "assigned.") if c[per]["role"] == "master" else
                 f"Slave: the interrupt gets each byte; {per}_slave_next is the next one to "
                 "send."))
@@ -1534,24 +1544,24 @@ class CodeGenWindow(QWidget):
         k = per[3:]
 
         def intro(c):
-            sda, scl = cg.func_pin(c, "sda" + k), cg.func_pin(c, "scl" + k)
-            if cg.is_tiny(c):
+            sda, scl = self.cg.func_pin(c, "sda" + k), self.cg.func_pin(c, "scl" + k)
+            if self.cg.is_tiny(c):
                 return (f"{per}.c / {per}.h on the USI (two-wire mode): SDA {sda}, SCL {scl}. "
                         "Master only, the clock comes from software; external pull-ups are "
                         "needed. The USI does SPI or I2C, not both.")
             return f"{per}.c / {per}.h: SDA {sda}, SCL {scl}" + \
                 (" (Nano A4, A5)." if c["target"] == "nano" else
                  " (Leonardo D2, D3)." if c["target"] == "leonardo" else ".")
-        p = Page(self, lambda c: "I2C (USI)" if cg.is_tiny(c) else f"{nm} (TWI{k})", intro)
+        p = Page(self, lambda c: "I2C (USI)" if self.cg.is_tiny(c) else f"{nm} (TWI{k})", intro)
         d = lambda c: c[per]
         g, s = self._use(per)
         p.check(f"Use the {nm} (takes SDA and SCL)", d, None, get=g, put=s)
-        on = lambda c: cg.used(c, per)
+        on = lambda c: self.cg.used(c, per)
         master = lambda c: on(c) and c[per]["role"] == "master"
         slave = lambda c: on(c) and c[per]["role"] == "slave"
-        mega = lambda c: not cg.is_tiny(c)
+        mega = lambda c: not self.cg.is_tiny(c)
         p.combo("Role", d, "role", lambda c: [("master", "Master")] +
-                ([] if cg.is_tiny(c) else [("slave", "Slave")]), en=on)
+                ([] if self.cg.is_tiny(c) else [("slave", "Slave")]), en=on)
         p.edit_combo("SCL frequency", d, "freq", (10000, 50000, 100000, 400000), "",
                      en=master)
         p.check("Time-out when the bus hangs", d, "timeout", en=master)
@@ -1566,15 +1576,15 @@ class CodeGenWindow(QWidget):
             if not master(c):
                 return "" if not on(c) else f"Slave: {per}_rx[] / {per}_rx_count after a " \
                                             f"write, {per}_tx[] for reads."
-            if cg.is_tiny(c):
-                lo, hi, real = cg.usi_i2c_delays(self.f_cpu, c[per]["freq"])
-                return (f"SCL about {cg.fmt_hz(real)} (delays {lo} / {hi} cycles); "
+            if self.cg.is_tiny(c):
+                lo, hi, real = self.cg.usi_i2c_delays(self.f_cpu, c[per]["freq"])
+                return (f"SCL about {self.cg.fmt_hz(real)} (delays {lo} / {hi} cycles); "
                         "i2c_start(), i2c_write(), i2c_read(), i2c_stop() and the whole "
                         "transfers as on the TWI.")
-            r = cg.twi_divider(self.f_cpu, c[per]["freq"])
+            r = self.cg.twi_divider(self.f_cpu, c[per]["freq"])
             if r is None:
                 return "This frequency cannot be reached."
-            return f"TWBR{k} = {r[0]}, prescaler {4 ** r[1]}: SCL {cg.fmt_hz(r[2])}"
+            return f"TWBR{k} = {r[0]}, prescaler {4 ** r[1]}: SCL {self.cg.fmt_hz(r[2])}"
         p.info(info)
         return p
 
@@ -1595,22 +1605,22 @@ class CodeGenWindow(QWidget):
                    "input T4 PE1."}[n]
 
         def intro(c):
-            fp = lambda f: cg.func_pin(c, f)                # noqa: E731
-            kind = cg.tkind(c, n)
+            fp = lambda f: self.cg.func_pin(c, f)                # noqa: E731
+            kind = self.cg.tkind(c, n)
             if kind == "u4t4":
                 return ("timer.c / timer.h. 10 bit (0 to 1023), TOP in OCR4C, prescaler 1 to "
                         "16384, clock from the system or the PLL (48 / 64 MHz). OC4A PC7 "
                         "(/OC4A PC6), OC4B PB6 (/OC4B PB5), OC4D PD7 (/OC4D PD6); the inverted "
                         "outputs only in PWM with 'OC4x and /OC4x', optionally with dead time. "
                         "Not made: the PWM6 modes and the fault protection.")
-            if cg.is_u4(c):
+            if self.cg.is_u4(c):
                 return (f"timer.c / timer.h. {'8' if n == 0 else '16'} bit. " +
                         ", ".join(f"{f.upper()} {fp(f)}" for f in
                                   (f"oc{n}a", f"oc{n}b", f"oc{n}c", f"icp{n}", f"t{n}")
-                                  if cg.has_func(c, f)) + "." +
+                                  if self.cg.has_func(c, f)) + "." +
                         (" Timer3 has only the OC3A pin; OCR3B / OCR3C give interrupts."
                          if n == 3 else ""))
-            if not cg.is_tiny(c):
+            if not self.cg.is_tiny(c):
                 return f"timer.c / timer.h. {desc}"
             if kind == "x5t1":
                 return ("timer.c / timer.h. 8 bit, TOP in OCR1C, prescaler 1 to 16384, clock "
@@ -1626,12 +1636,12 @@ class CodeGenWindow(QWidget):
         d = lambda c: c[key]
         g, s = self._use(key)
         p.check(f"Use Timer{n}", d, None, get=g, put=s)
-        on = lambda c: cg.used(c, key)
-        cap = lambda c: cg.has_capture(c, n)
-        x5 = lambda c: cg.tkind(c, n) == "x5t1"
-        u4t4 = lambda c: cg.tkind(c, n) == "u4t4"           # noqa: E731
-        has = lambda ch: lambda c: ch in cg.timer_channels(c, n)   # noqa: E731
-        p.combo("Mode", d, "mode", lambda c: cg.timer_modes(n, c), en=on)
+        on = lambda c: self.cg.used(c, key)
+        cap = lambda c: self.cg.has_capture(c, n)
+        x5 = lambda c: self.cg.tkind(c, n) == "x5t1"
+        u4t4 = lambda c: self.cg.tkind(c, n) == "u4t4"           # noqa: E731
+        has = lambda ch: lambda c: ch in self.cg.timer_channels(c, n)   # noqa: E731
+        p.combo("Mode", d, "mode", lambda c: self.cg.timer_modes(n, c), en=on)
         if n == 2:
             p.combo("Clock source", d, "async", [(False, "System clock"),
                                                  (True, "32.768 kHz crystal (TOSC)")],
@@ -1641,34 +1651,34 @@ class CodeGenWindow(QWidget):
                                                (True, "PLL, 64 MHz (PCK)")],
                     en=on, vis=x5, get=lambda c: bool(c[key].get("pll")))
         if n == 4:
-            p.combo("Clock source", d, "pll", list(cg.T4U4_PLL), en=on, vis=u4t4,
+            p.combo("Clock source", d, "pll", list(self.cg.T4U4_PLL), en=on, vis=u4t4,
                     get=lambda c: c[key].get("pll") if c[key].get("pll") in (48, 64) else 0,
                     tip="The PLL is shared with the USB; 64 MHz runs it at 96 MHz and the "
                         "USB divides by 2")
         p.combo("Prescaler", d, "clock",
-                lambda c: [(v, t) for v, t, _ in cg.timer_clocks(n, c)], en=on,
-                put=lambda c, v: self._report(f"Timer{n}", *cg.set_timer_clock(c, n, v)))
-        if cg.is16(n):
+                lambda c: [(v, t) for v, t, _ in self.cg.timer_clocks(n, c)], en=on,
+                put=lambda c, v: self._report(f"Timer{n}", *self.cg.set_timer_clock(c, n, v)))
+        if self.cg.is16(n):
             p.combo("Input capture", d, None,
                     lambda c: [("off", "Off"), (f"icp{n}", f"Pin ICP{n} "
-                                                         f"({cg.func_pin(c, f'icp{n}')})")] +
+                                                         f"({self.cg.func_pin(c, f'icp{n}')})")] +
                     ([("comparator", "Analog comparator")] if n == 1 else []),
-                    get=lambda c: cg.capture_source(c, n), en=on, vis=cap,
+                    get=lambda c: self.cg.capture_source(c, n), en=on, vis=cap,
                     put=lambda c, v: self._report("Input capture",
-                                                  *cg.set_capture_source(c, v, n)))
+                                                  *self.cg.set_capture_source(c, v, n)))
 
         def top_label(c):
-            src = cg.timer_top(c, n)[1]
+            src = self.cg.timer_top(c, n)[1]
             return {"ocra": f"TOP (OCR{n}A)", "icr": f"TOP (ICR{n})",
                     "ocrc": f"TOP (OCR{n}C)"}.get(src, "TOP (fixed)")
 
         def put_top(c, v):
             c[key]["top"] = v
-        mx = lambda c: cg.timer_max(n, c)                   # noqa: E731
-        p.spin(top_label, d, "top", 1, mx, get=lambda c: cg.timer_top(c, n)[0], put=put_top,
-               en=lambda c: on(c) and cg.timer_top(c, n)[1] != "fixed")
+        mx = lambda c: self.cg.timer_max(n, c)                   # noqa: E731
+        p.spin(top_label, d, "top", 1, mx, get=lambda c: self.cg.timer_top(c, n)[0], put=put_top,
+               en=lambda c: on(c) and self.cg.timer_top(c, n)[1] != "fixed")
         p.spin(f"Compare A (OCR{n}A)", d, "oca", 0, mx,
-               en=lambda c: on(c) and cg.timer_top(c, n)[1] != "ocra")
+               en=lambda c: on(c) and self.cg.timer_top(c, n)[1] != "ocra")
         p.spin(f"Compare B (OCR{n}B)", d, "ocb", 0, mx, en=on)
         if n == 1:
             p.spin("Compare C (OCR1C)", d, "occ", 0, mx, en=on, vis=has("c"))
@@ -1677,26 +1687,26 @@ class CodeGenWindow(QWidget):
 
         def out_label(ch):
             def f(c):
-                pins = [cg.func_pin(c, f"oc{n}{ch}")] + \
-                    ([f"/OC{n}{ch.upper()} {cg.func_pin(c, f'oc{n}{ch}_n')}"]
-                     if cg.has_func(c, f"oc{n}{ch}_n") else [])
+                pins = [self.cg.func_pin(c, f"oc{n}{ch}")] + \
+                    ([f"/OC{n}{ch.upper()} {self.cg.func_pin(c, f'oc{n}{ch}_n')}"]
+                     if self.cg.has_func(c, f"oc{n}{ch}_n") else [])
                 return f"Output OC{n}{ch.upper()} ({', '.join(pins)})"
             return f
         for ch in ("a", "b", "c", "d"):
             if (ch == "c" and n != 1) or (ch == "d" and n != 4):
                 continue
-            pin_assigned = (lambda ch: lambda c: on(c) and cg.timer_out_used(c, n, ch))(ch)
+            pin_assigned = (lambda ch: lambda c: on(c) and self.cg.timer_out_used(c, n, ch))(ch)
             p.combo(out_label(ch), d, f"out_{ch}",
-                    (lambda ch: lambda c: [(v, cg.OUT_MODES[v][0].replace(
+                    (lambda ch: lambda c: [(v, self.cg.OUT_MODES[v][0].replace(
                         "OC1x and the inverted /OC1x", f"OC{n}x and /OC{n}x"))
-                                           for v in cg.out_options(c, n, ch)])(ch),
-                    get=(lambda ch: lambda c: cg.out_mode(c, n, ch))(ch), en=pin_assigned,
+                                           for v in self.cg.out_options(c, n, ch)])(ch),
+                    get=(lambda ch: lambda c: self.cg.out_mode(c, n, ch))(ch), en=pin_assigned,
                     tip="Assign the pin in the drawing to use the output",
                     vis=None if ch in ("a", "b") else has(ch))
         if n == 4:
             p.spin("Dead time (OC4x and /OC4x)", d, "dt", 0, 15, " clocks", vis=u4t4,
                    en=lambda c: on(c) and any(
-                       cg.timer_out_used(c, n, ch) and cg.out_mode(c, n, ch) == "comp"
+                       self.cg.timer_out_used(c, n, ch) and self.cg.out_mode(c, n, ch) == "comp"
                        for ch in ("a", "b", "d")))
         p.section("Interrupts")
         p.check("Overflow", d, "irq_ovf", en=on)
@@ -1708,9 +1718,9 @@ class CodeGenWindow(QWidget):
         if n == 4:
             p.check("Compare match D", d, "irq_d", en=on, vis=has("d"),
                     get=lambda c: bool(c[key].get("irq_d")))
-        if cg.is16(n):
+        if self.cg.is16(n):
             p.check(f"Input capture (ICP{n}" + (" or the comparator)" if n == 1 else ")"), d,
-                    "irq_capt", en=lambda c: on(c) and cg.timer_top(c, n)[1] != "icr", vis=cap)
+                    "irq_capt", en=lambda c: on(c) and self.cg.timer_top(c, n)[1] != "icr", vis=cap)
             p.combo("Capture edge", d, "capt_edge", [("rising", "Rising"),
                                                      ("falling", "Falling")], en=on, vis=cap)
             p.check("Capture noise canceler (4 samples)", d, "capt_noise", en=on, vis=cap)
@@ -1733,7 +1743,7 @@ class CodeGenWindow(QWidget):
         fl.addWidget(b)
         fit.setFixedWidth(FIELD_W)
         p._row("Wanted cycle frequency", fit, en=on)
-        p.info(lambda c: cg.timer_info(c, n, self.f_cpu) if on(c) else "")
+        p.info(lambda c: self.cg.timer_info(c, n, self.f_cpu) if on(c) else "")
         return p
 
     def _report(self, what, changed, busy):
@@ -1745,15 +1755,15 @@ class CodeGenWindow(QWidget):
         self.status.setText(what + (" - " + "; ".join(msg) if msg else ""))
 
     def _fit_timer(self, n, hz):
-        r = cg.fit_timer(self.cfg, n, self.f_cpu, hz)
+        r = self.cg.fit_timer(self.cfg, n, self.f_cpu, hz)
         if r is None:
             self.status.setText(f"Timer{n}: {hz:g} Hz cannot be reached in this mode.")
             return
         self.cfg[f"timer{n}"]["clock"], top = r
-        if cg.timer_top(self.cfg, n)[1] != "fixed":
+        if self.cg.timer_top(self.cfg, n)[1] != "fixed":
             self.cfg[f"timer{n}"]["top"] = top
-        f, _ = cg.timer_period(self.cfg, n, self.f_cpu)
-        self.status.setText(f"Timer{n}: prescaler {r[0]}, TOP {top}: {cg.fmt_hz(f)}")
+        f, _ = self.cg.timer_period(self.cfg, n, self.f_cpu)
+        self.status.setText(f"Timer{n}: prescaler {r[0]}, TOP {top}: {self.cg.fmt_hz(f)}")
         self.refresh()
 
     def _page_timer0(self):
@@ -1773,10 +1783,10 @@ class CodeGenWindow(QWidget):
 
     def _page_adc(self):
         def intro(c):
-            if cg.family(c) == "x5":
+            if self.cg.family(c) == "x5":
                 return ("adc.c / adc.h: 10 bit. The channels are the pins set to ADCn in the "
                         "drawing: ADC0 PB5 (RESET), ADC1 PB2, ADC2 PB4, ADC3 PB3. AREF is PB0.")
-            if cg.is_u4(c):
+            if self.cg.is_u4(c):
                 return ("adc.c / adc.h: 10 bit. The channels are the pins set to ADCn in the "
                         "drawing: ADC0, 1, 4..7 on port F (Leonardo A5..A0), ADC8..13 at "
                         "PD4, PD6, PD7, PB4, PB5, PB6 (Leonardo D4, D12, D6, D8, D9, D10); "
@@ -1787,73 +1797,73 @@ class CodeGenWindow(QWidget):
         d = lambda c: c["adc"]
         g, s = self._use("adc")
         p.check("Use the ADC", d, None, get=g, put=s)
-        on = lambda c: cg.used(c, "adc")
-        p.combo("Reference", d, "ref", lambda c: list(cg.adc_refs(c)), en=on)
+        on = lambda c: self.cg.used(c, "adc")
+        p.combo("Reference", d, "ref", lambda c: list(self.cg.adc_refs(c)), en=on)
         p.spin("Reference voltage", d, "vref_mv", 1000, 5500, " mV",
                en=lambda c: on(c) and c["adc"]["ref"] in ("avcc", "vcc", "aref"))
         p.combo("ADC clock", d, "prescaler",
-                lambda c: [("auto", "Auto: " + cg.fmt_hz(
-                    self.f_cpu / cg.adc_prescaler(self.f_cpu, 'auto')) +
-                    f" (clock / {cg.adc_prescaler(self.f_cpu, 'auto')})")] +
-                [(str(k), f"{cg.fmt_hz(self.f_cpu / k)} (clock / {k})") for k in cg.ADC_DIVS],
+                lambda c: [("auto", "Auto: " + self.cg.fmt_hz(
+                    self.f_cpu / self.cg.adc_prescaler(self.f_cpu, 'auto')) +
+                    f" (clock / {self.cg.adc_prescaler(self.f_cpu, 'auto')})")] +
+                [(str(k), f"{self.cg.fmt_hz(self.f_cpu / k)} (clock / {k})") for k in self.cg.ADC_DIVS],
                 en=on)
         p.combo("Mode", d, "mode", [("single", "Single conversion on request"),
                                     ("scan", "Scan all channels (interrupt)"),
                                     ("trigger", "Auto trigger (interrupt)")], en=on)
-        p.combo("Trigger", d, "trigger", lambda c: [(v, t) for v, t, _ in cg.adc_triggers(c)],
+        p.combo("Trigger", d, "trigger", lambda c: [(v, t) for v, t, _ in self.cg.adc_triggers(c)],
                 en=lambda c: on(c) and c["adc"]["mode"] == "trigger")
         p.check("8 bit results (ADLAR, ADCH only)", d, "left", en=on)
         p.check(lambda c: "Digital inputs off at the ADC pins (DIDR0" +
-                (", DIDR2)" if cg.is_u4(c) else ")"), d, "didr", en=on)
+                (", DIDR2)" if self.cg.is_u4(c) else ")"), d, "didr", en=on)
         p.check("Temperature sensor channel", d, "temp", en=on)
         p.check("1.1 V bandgap channel", d, "bandgap", en=on)
 
         def info(c):
             if not on(c):
                 return ""
-            k = cg.adc_prescaler(self.f_cpu, c["adc"]["prescaler"])
+            k = self.cg.adc_prescaler(self.f_cpu, c["adc"]["prescaler"])
             fa = self.f_cpu / k
-            ch = cg.adc_channels(c)
-            return (f"ADC clock {cg.fmt_hz(fa)}, a conversion {cg.fmt_s(13 / fa)}. Channels: " +
+            ch = self.cg.adc_channels(c)
+            return (f"ADC clock {self.cg.fmt_hz(fa)}, a conversion {self.cg.fmt_s(13 / fa)}. Channels: " +
                     (", ".join(f"{nm} ({m})" for nm, m in ch) if ch else "none"))
         p.info(info)
         return p
 
     def _page_comparator(self):
         def intro(c):
-            a0, a1 = cg.func_pin(c, "ain0"), cg.func_pin(c, "ain1")
-            if cg.is_u4(c):
+            a0, a1 = self.cg.func_pin(c, "ain0"), self.cg.func_pin(c, "ain1")
+            if self.cg.is_u4(c):
                 return (f"comparator.c / comparator.h: AIN0 {a0} (+, Leonardo D7); the "
                         "ATmega32U4 has no AIN1, (-) comes from the ADC multiplexer.")
             t = f"comparator.c / comparator.h: AIN0 {a0} (+), AIN1 {a1} (-)"
-            if cg.is_pb(c):
+            if self.cg.is_pb(c):
                 t += "; the output can go to ACO (PE0, set the pin in the drawing)"
-            if cg.family(c) == "2313":
+            if self.cg.family(c) == "2313":
                 t += "; no ADC, so (-) is always AIN1"
             return t + "."
         p = Page(self, "Analog comparator", intro)
         d = lambda c: c["comparator"]
         g, s = self._use("comparator")
         p.check("Use the comparator", d, None, get=g, put=s)
-        on = lambda c: cg.used(c, "comparator")
+        on = lambda c: self.cg.used(c, "comparator")
         p.combo("(+) input", d, "pos",
-                lambda c: [("ain0", f"AIN0 ({cg.func_pin(c, 'ain0')})"),
+                lambda c: [("ain0", f"AIN0 ({self.cg.func_pin(c, 'ain0')})"),
                            ("bandgap", "1.1 V bandgap")], en=on)
 
         def negs(c):
-            if cg.is_u4(c):
-                return [(f"adc{i}", f"ADC{i} (multiplexer)") for i in cg.ADC_CHANNELS_U4]
-            out = [("ain1", f"AIN1 ({cg.func_pin(c, 'ain1')})")]
-            if not cg.has_adc(c):
+            if self.cg.is_u4(c):
+                return [(f"adc{i}", f"ADC{i} (multiplexer)") for i in self.cg.ADC_CHANNELS_U4]
+            out = [("ain1", f"AIN1 ({self.cg.func_pin(c, 'ain1')})")]
+            if not self.cg.has_adc(c):
                 return out
-            n = 4 if cg.family(c) == "x5" else 6 if c["target"] == "dip28" else 8
+            n = 4 if self.cg.family(c) == "x5" else 6 if c["target"] == "dip28" else 8
             return out + [(f"adc{i}", f"ADC{i} (multiplexer)") for i in range(n)]
         p.combo("(-) input", d, "neg", negs, en=on)
         p.combo("Interrupt", d, "irq", [("off", "Off"), ("toggle", "Output toggles"),
                                         ("falling", "Falling output"),
                                         ("rising", "Rising output")], en=on)
         p.check("Trigger the Timer1 input capture", d, "capture", en=on,
-                vis=lambda c: cg.family(c) != "x5")
+                vis=lambda c: self.cg.family(c) != "x5")
         p.info(lambda c: "comparator_output() is 1 while (+) is above (-)." if on(c) else "")
         return p
 
@@ -1869,7 +1879,7 @@ class CodeGenWindow(QWidget):
         d = lambda c: c["usb"]
         g, s = self._use("usb")
         p.check("Use the USB serial", d, None, get=g, put=s)
-        on = lambda c: cg.used(c, "usb")            # noqa: E731
+        on = lambda c: self.cg.used(c, "usb")            # noqa: E731
         p.check("printf() / scanf() through the USB serial (stdio)", d, "stdio", en=on)
         p.check("Upload without reset button: 1200 baud jumps into the bootloader", d,
                 "autoreset", en=on,
@@ -1877,18 +1887,18 @@ class CodeGenWindow(QWidget):
                     "usb.c then starts the Caterina bootloader through the watchdog")
 
         def leds_get(c):
-            return all(f in cg.funcs_of(c, "usb") for f in ("usb_rxled", "usb_txled"))
+            return all(f in self.cg.funcs_of(c, "usb") for f in ("usb_rxled", "usb_txled"))
 
         def leds_put(c, v):
             ch, busy = set(), []
             for f in ("usb_rxled", "usb_txled"):
                 if v:
-                    a, b = cg.take(c, f)
+                    a, b = self.cg.take(c, f)
                     ch |= a
                     if b:
                         busy.append(b)
                 else:
-                    ch |= cg.release(c, f)
+                    ch |= self.cg.release(c, f)
             self._report("USB LEDs " + ("on" if v else "off"), ch, "; ".join(busy))
         p.check("Blink the RX / TX LEDs (PB0, PD5) at USB traffic", d, None,
                 get=leds_get, put=leds_put, en=on)
@@ -1928,7 +1938,7 @@ class CodeGenWindow(QWidget):
 
     def _update_preview(self):
         try:
-            self.files = cg.generate(self.cfg, self.f_cpu, self.lang())
+            self.files = self.cg.generate(self.cfg, self.f_cpu, self.lang())
         except Exception as e:                          # shown, not raised
             self.files = {"error": f"{type(e).__name__}: {e}"}
         cur = self.code_file.currentText()
@@ -1951,7 +1961,7 @@ class CodeGenWindow(QWidget):
     def generate_code(self):
         if self.path is None or self.main is None or self.main.project is None:
             return
-        issues = cg.check(self.cfg, self.f_cpu)
+        issues = self.cg.check(self.cfg, self.f_cpu)
         errs = [t for lv, t in issues if lv == "error"]
         if errs:
             QMessageBox.warning(self, "Code generator", "\n".join(errs))
@@ -1968,8 +1978,8 @@ class CodeGenWindow(QWidget):
                 fnote = f". F_CPU of the project set to {self.f_cpu}"
         folder = self.main.project.dir
         ext = self.ext()
-        files = cg.generate(self.cfg, self.f_cpu, self.lang())
-        plan = cg.plan(folder, files)
+        files = self.cg.generate(self.cfg, self.f_cpu, self.lang())
+        plan = self.cg.plan(folder, files)
         foreign = [n for n, _, st in plan if st == "foreign"]
         if foreign:
             if QMessageBox.question(
@@ -1983,7 +1993,7 @@ class CodeGenWindow(QWidget):
                     os.path.normcase(os.path.dirname(v.path)) == os.path.normcase(folder):
                 v.save()
         try:
-            res = cg.write_files(folder, files)
+            res = self.cg.write_files(folder, files)
         except OSError as e:
             QMessageBox.warning(self, "Code generator", f"Cannot write the files: {e}")
             return
@@ -1992,12 +2002,12 @@ class CodeGenWindow(QWidget):
         # does any other main() when the main file is generated
         from simpleavr_project import defines_main
         other = ".c" if ext == ".S" else ".S"
-        names = {"system", "main"} | set(cg.MODULES)
+        names = {"system", "main"} | set(self.cg.MODULES)
         here = os.path.normcase(folder)
         gone = [p for p in self.main.project.sources
                 if os.path.splitext(p)[1] in ((other, ".s") if other == ".S" else (other,)) and
                 os.path.normcase(os.path.dirname(p)) == here and
-                ((cg.is_generated(p) and os.path.splitext(os.path.basename(p))[0] in names) or
+                ((self.cg.is_generated(p) and os.path.splitext(os.path.basename(p))[0] in names) or
                  (f"main{ext}" in files and defines_main(p)))]
         for p in gone:
             self.main.project.remove_file(p)
@@ -2014,9 +2024,9 @@ class CodeGenWindow(QWidget):
                                                 ("updated", cnt.get("update", 0)),
                                                 ("unchanged", cnt.get("same", 0)),
                                                 ("replaced (.bak)", cnt.get("foreign", 0))) if n)
-        old = [m for m in cg.MODULES if m not in cg.modules(self.cfg, self.lang()) and
+        old = [m for m in self.cg.MODULES if m not in self.cg.modules(self.cfg, self.lang()) and
                os.path.exists(os.path.join(folder, f"{m}{ext}")) and
-               cg.is_generated(os.path.join(folder, f"{m}{ext}"))]
+               self.cg.is_generated(os.path.join(folder, f"{m}{ext}"))]
         extra = f". Not used any more (still in the project): " \
                 f"{', '.join(m + ext + '/.h' for m in old)}" if old else ""
         if gone:

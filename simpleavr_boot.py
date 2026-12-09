@@ -13,9 +13,10 @@ Protocols:
             1200 baud touch, then Arduino's bossac writes the .bin
 
 BOARDS lists Arduino boards: device, clock, bootloader protocol, baud rate, the address
-where the program starts (SAM boards with a bootloader in the flash). BOARD_INFO adds for
-the AVR boards the Arduino pin names (D13 = PB5 on the Uno), the LED, the bootloader file
-of the Arduino installation and the fuses Arduino burns with it.
+where the program starts (SAM boards with a bootloader in the flash). BOARD_INFO adds the
+Arduino pin names (D13 = PB5 on the Uno, D6 = PA20 on the MKR WiFi 1010), the LED, the
+bootloader file of the Arduino installation and the fuses Arduino burns with it (none on
+the SAM boards).
 
 Leonardo / Micro (Caterina): only a program with a USB serial port (an Arduino sketch)
 has a COM port to reset through. A program built here has none: then the reset button
@@ -76,6 +77,7 @@ BOARDS = (
     ("Arduino Mega 2560", "ATmega2560", 16_000_000, "stk500v2", 115200, 0),
     ("Arduino Mega (ATmega1280)", "ATmega1280", 16_000_000, "stk500v1", 57600, 0),
     ("Arduino Zero (native USB port)", "ATSAMD21G18A", 1_000_000, "bossa", 0, 0x2000),
+    ("Arduino MKR WiFi 1010", "ATSAMD21G18A", 1_000_000, "bossa", 0, 0x2000),
     ("Arduino MKR boards (SAMD21)", "ATSAMD21G18A", 1_000_000, "bossa", 0, 0x2000),
     ("Arduino Due (programming port)", "ATSAM3X8E", 84_000_000, "bossa", 0, 0),
 )
@@ -104,6 +106,17 @@ _NOTES_32U4 = {"D0": "RX", "D1": "TX", "D2": "SDA", "D3": "SCL", "D13": "LED",
                "D14": "MISO", "D15": "SCK", "D16": "MOSI", "D17": "SS, RX LED"}
 _ADC_328 = {i: f"A{i}" for i in range(8)}                     # A6 / A7: Nano, ADC only
 _ADC_32U4 = {7: "A0", 6: "A1", 5: "A2", 4: "A3", 1: "A4", 0: "A5"}
+# the MKR header (MKR WiFi 1010, MKR Zero, MKR 1000, ...: the same pins of the ATSAMD21G18A)
+_PINS_MKR = {"D0": ("A", 22), "D1": ("A", 23), "D2": ("A", 10), "D3": ("A", 11),
+             "D4": ("B", 10), "D5": ("B", 11), "D6": ("A", 20), "D7": ("A", 21),
+             "D8": ("A", 16), "D9": ("A", 17), "D10": ("A", 19), "D11": ("A", 8),
+             "D12": ("A", 9), "D13": ("B", 23), "D14": ("B", 22), "A0": ("A", 2),
+             "A1": ("B", 2), "A2": ("B", 3), "A3": ("A", 4), "A4": ("A", 5), "A5": ("A", 6),
+             "A6": ("A", 7), "AREF": ("A", 3)}
+_NOTES_MKR = {"D6": "LED", "D8": "MOSI", "D9": "SCK", "D10": "MISO", "D11": "SDA",
+              "D12": "SCL", "D13": "RX", "D14": "TX", "A0": "DAC0"}
+_ADC_MKR = {0: "A0", 10: "A1", 11: "A2", 4: "A3", 5: "A4", 6: "A5", 7: "A6",
+            18: "D2", 19: "D3", 16: "D11", 17: "D12"}               # AIN number -> pin
 
 # fuses: {register name: value} as Arduino burns them with the bootloader
 BOARD_INFO = {
@@ -122,6 +135,11 @@ BOARD_INFO = {
                           boot=0x7000,
                           fuses={"LOW": 0xFF, "HIGH": 0xD8, "EXTENDED": 0xCB}),
 }
+# SAM boards: no fuses; the SAM-BA bootloader (8 KB, the program starts at 0x2000) is a .bin
+BOARD_INFO["Arduino MKR WiFi 1010"] = dict(pins=_PINS_MKR, notes=_NOTES_MKR, adc=_ADC_MKR,
+                                           led=("A", 20),
+                                           hex="samd21_sam_ba_arduino_mkrwifi1010.hex",
+                                           boot=0x2000, fuses={})
 BOARD_INFO["Arduino Nano (old bootloader)"] = dict(
     BOARD_INFO["Arduino Nano"], hex="ATmegaBOOT_168_atmega328.hex")
 for _n in ("Arduino Pro Mini 5 V, 16 MHz", "Arduino Duemilanove (ATmega328P)"):

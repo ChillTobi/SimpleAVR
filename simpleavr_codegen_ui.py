@@ -91,7 +91,7 @@ class PinView(QWidget):
             self._board()
         elif self.is_dip():
             self._dip(self.cg.package(tg))
-        elif tg in ("tqfp32", "pb32"):
+        elif tg in ("tqfp32", "pb32") or self.package_kind() == "qfp":
             self._qfp(self.cg.package(tg))
         else:
             self._board()
@@ -124,7 +124,15 @@ class PinView(QWidget):
             box = QRectF(cx - BH / 2, y1 + PL + GAP, BH, BW)
         self._add(pin, num, side, pad, box)
 
+    def package_kind(self):
+        """'dip' / 'qfp' when the code generator module says so, else None."""
+        f = getattr(self.cg, "package_kind", None)
+        return f(self.cfg["target"]) if f else None
+
     def is_dip(self):
+        k = self.package_kind()
+        if k is not None:
+            return k == "dip"
         return self.cfg["target"] == "dip28" or self.cg.is_tiny(self.cfg)
 
     def _dip(self, pkg):
@@ -136,15 +144,17 @@ class PinView(QWidget):
             self._hpin(pkg[2 * n - 1 - i], 2 * n - i, "r", 10 + P / 2 + i * P, 0, 210)
 
     def _qfp(self, pkg):
+        """A square package, n pins a side, pin 1 at the top of the left side."""
+        n = len(pkg) // 4
         m = 66                                  # corners: room for the pin names
-        s = 8 * P + 2 * m
+        s = n * P + 2 * m
         self.body = QRectF(0, 0, s, s)
-        for i in range(8):
+        for i in range(n):
             c = m + P / 2 + i * P
             self._hpin(pkg[i], i + 1, "l", c, 0, s)
-            self._vpin(pkg[8 + i], 9 + i, "b", c, 0, s)
-            self._hpin(pkg[23 - i], 24 - i, "r", c, 0, s)
-            self._vpin(pkg[31 - i], 32 - i, "t", c, 0, s)
+            self._vpin(pkg[n + i], n + 1 + i, "b", c, 0, s)
+            self._hpin(pkg[3 * n - 1 - i], 3 * n - i, "r", c, 0, s)
+            self._vpin(pkg[4 * n - 1 - i], 4 * n - i, "t", c, 0, s)
 
     def _board(self):
         """An Arduino board: its header pins at the left and right."""

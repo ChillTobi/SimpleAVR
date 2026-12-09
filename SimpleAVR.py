@@ -72,7 +72,7 @@ import simpleavr_ftdidbg as fdbg
 from simpleavr_terminal import SerialTerminal
 
 APP_NAME = "SimpleAVR"
-APP_VERSION = "2.3"
+APP_VERSION = "2.10"
 
 QLocale.setDefault(QLocale.c())
 
@@ -427,22 +427,28 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("Settings")
         self.s = settings
         lay = QVBoxLayout(self)
+        cols = QHBoxLayout()                    # two columns: the dialog fits the screen
+        cols.setSpacing(10)
+        left, right = QVBoxLayout(), QVBoxLayout()
+        cols.addLayout(left, 1)
+        cols.addLayout(right, 1)
+        lay.addLayout(cols)
 
         comp = QGroupBox("Compiler")
         f = QFormLayout(comp)
         self.compiler = dialogs.CompilerPicker(settings["toolchain"])
         f.addRow("AVR-GCC", self.compiler)
-        lay.addWidget(comp)
+        left.addWidget(comp)
 
         tools = QGroupBox("Tools")
         f = QFormLayout(tools)
         self.atprogram = QLineEdit(settings["atprogram"])
         self.editor = QLineEdit(settings["editor"])
         for w in (self.atprogram, self.editor):
-            w.setMinimumWidth(380)
+            w.setMinimumWidth(260)
         f.addRow("atprogram", self._browse(self.atprogram))
         f.addRow("External editor", self.editor)
-        lay.addWidget(tools)
+        left.addWidget(tools)
 
         code = QGroupBox("Editor")
         f = QFormLayout(code)
@@ -461,7 +467,7 @@ class SettingsDialog(QDialog):
         f.addRow("Code intelligence", self.model)
         f.addRow("clangd", self._browse(self.clangd))
         f.addRow("Font size", self.font_size)
-        lay.addWidget(code)
+        left.addWidget(code)
 
         prog = QGroupBox("Programmer (overrides the project)")
         f = QFormLayout(prog)
@@ -498,7 +504,7 @@ class SettingsDialog(QDialog):
         self.ftdi.setEditText(settings.get("ftdi_serial", ""))
         self.ftdi.lineEdit().setPlaceholderText("automatic")
         f.addRow("FtdiDebugger", self.ftdi)
-        lay.addWidget(prog)
+        right.addWidget(prog)
 
         dbg = QGroupBox("Debugging")
         f = QFormLayout(dbg)
@@ -515,11 +521,12 @@ class SettingsDialog(QDialog):
         f.addRow("GDB server port", self.port)
         f.addRow("", self.load)
         f.addRow("", self.main)
-        lay.addWidget(dbg)
+        left.addWidget(dbg)
+        left.addStretch(1)
 
         live = QGroupBox("Values while the program runs")
         f = QFormLayout(live)
-        self.live = QCheckBox("Update watches, registers and I/O registers while running")
+        self.live = QCheckBox("Update watches and registers while running")
         self.live.setChecked(bool(settings.get("live_view", True)))
         self.sample = QSpinBox()
         self.sample.setRange(1, 60000)
@@ -528,23 +535,21 @@ class SettingsDialog(QDialog):
         self.sample.setFixedWidth(self.sample.fontMetrics().horizontalAdvance("60000 ms") + 44)
         self.live_io = QCheckBox("Sample the I/O registers too")
         self.live_io.setChecked(bool(settings.get("live_io", False)))
-        note = QLabel(
-            "Simulator: a real live view, the program is not disturbed.<br>"
-            f"<span style='color:{COLOR_WARNING}'>GDB server (a real chip): no live view. "
-            "debugWIRE and JTAG can only read while the CPU stands, so for every sample the "
-            "target is stopped, read and started again. Time-critical code is disturbed "
-            "(display multiplexing, PWM, UART, I2C, timer interrupts come late), the "
-            "peripherals may run on while the CPU stands, and changes between two samples "
-            "are not seen. The shorter the sampling time, the more the target stands still: "
-            "the status bar shows how much. Reading I/O registers can change the chip "
-            "(e.g. UDR, flags that clear on read).</span>")
-        note.setWordWrap(True)
-        note.setMaximumWidth(520)
+        note = QLabel("debugWIRE / JTAG: each sample stops the chip briefly.")
+        note.setStyleSheet(f"color: {COLOR_WARNING};")
+        note.setToolTip(
+            "Simulator: a real live view, the program is not disturbed.\n"
+            "GDB server (a real chip): debugWIRE and JTAG can only read while the CPU stands, "
+            "so for every sample the\ntarget is stopped, read and started again. Time-critical "
+            "code is disturbed; the shorter the sampling\ntime, the more the target stands "
+            "still (the status bar shows how much). Reading I/O registers can\nchange the chip "
+            "(e.g. UDR, flags that clear on read).")
         f.addRow("", self.live)
         f.addRow("Sampling time (GDB server)", self.sample)
         f.addRow("", self.live_io)
         f.addRow("", note)
-        lay.addWidget(live)
+        right.addWidget(live)
+        right.addStretch(1)
 
         ok = fixed_button("OK", self.accept)
         ok.setDefault(True)
@@ -970,6 +975,10 @@ class MainWindow(QMainWindow):
                             "Terminal for a serial port (a board's USB serial, ...)")
         self.a_scope = A("Scope / logic analyzer", self.scope_panel, None, "oscilloscope",
                          "Scope (ADS8661W) and 4-channel logic analyzer of the FtdiDebugger")
+        self.a_codegen = A("Code generator", self.codegen_panel, None, "codegen",
+                           "ATmega328P/PB, Arduino Nano, ATmega32U4 / Leonardo, ATtiny25/45/85, "
+                           "ATtiny2313/4313: "
+                           "pins and peripherals -> gpio.c/h, uart.c/h, timer.c/h, ...")
         self.a_settings = A("Settings", self.settings_dialog, None, "settings")
         self.a_panels = A("Panels", self._toggle_panels, None, "show_all_objects",
                           "Show / hide the panels (project explorer, variables, registers, "
@@ -992,6 +1001,7 @@ class MainWindow(QMainWindow):
         self.target_combo.addItem("FtdiDebugger (SAM, OpenOCD)", "ftdiocd")
         self.scope_win = None               # the scope window, made when first opened
         self.scope_w = None                 # its panel
+        self.codegen_win = None             # the code generator's window
         self.target_combo.setToolTip("Debug target")
         self.target_combo.setCurrentIndex(max(0, self.target_combo.findData(
             self.s.get("target", "sim"))))
@@ -1041,7 +1051,7 @@ class MainWindow(QMainWindow):
         menu("Debug", [self.a_debug, self.a_pause, self.a_stop, self.a_restart, None,
                        self.a_over, self.a_into, self.a_out, self.a_instr, self.a_cursor, None,
                        self.a_toggle_bp, self.a_clear_bps])
-        menu("Tools", [self.a_terminal, self.a_scope])
+        menu("Tools", [self.a_codegen, None, self.a_terminal, self.a_scope])
         menu("Help", [self.a_about])
 
         tb = QToolBar("Main")
@@ -1065,6 +1075,7 @@ class MainWindow(QMainWindow):
             tb.addAction(a)
         tb.addAction(self.a_terminal)
         tb.addAction(self.a_scope)
+        tb.addAction(self.a_codegen)
         tb.addSeparator()
         tb.addWidget(self.cfg_combo)
         tb.addWidget(self.target_combo)
@@ -1105,6 +1116,7 @@ class MainWindow(QMainWindow):
                 a.setEnabled(False)
         for a in (self.a_add_new, self.a_add_existing):
             a.setEnabled(has)
+        self.a_codegen.setEnabled(has and self._codegen_knows(self.project.device))
         self.a_properties.setEnabled(has and not busy and sess is None)
         self.prog_combo.setEnabled(has and not busy and sess is None)
         self.a_save.setEnabled(ed is not None and ed.is_modified())
@@ -1269,6 +1281,8 @@ class MainWindow(QMainWindow):
         self._update_target_info()
         self._show_size()
         self._update_actions()
+        if self.codegen_win is not None:
+            self.codegen_win.project_changed()
 
     def _reload_project(self):
         try:
@@ -1405,8 +1419,12 @@ class MainWindow(QMainWindow):
         owner = it.data(0, Qt.UserRole + 2) if it is not None else self.project.path
         active = owner is not None and norm_path(owner) == norm_path(self.project.path)
         m = QMenu(self)
+        props = lambda: m.addAction(icon("properties"), "Project properties",
+                                    self.project_properties)
         if kind == "solution":
             m.addAction("Show in Explorer", lambda: self._explore(self.solution))
+            m.addSeparator()
+            props()
         elif kind == "file":
             path = it.data(0, Qt.UserRole)
             m.addAction("Open", lambda: self.open_file(path))
@@ -1415,16 +1433,24 @@ class MainWindow(QMainWindow):
                 m.addAction("Remove from project", lambda: self.remove_file(path))
             m.addSeparator()
             m.addAction("Show in Explorer", lambda: self._explore(path))
+            if active:
+                m.addSeparator()
+                props()
         elif not active:
             m.addAction("Set as active project", lambda: self._activate_project(owner))
             m.addSeparator()
             m.addAction("Show in Explorer", lambda: self._explore(owner))
+            m.addSeparator()
+            m.addAction(icon("properties"), "Project properties",
+                        lambda: (self._activate_project(owner),
+                                 self.project is not None and norm_path(self.project.path)
+                                 == norm_path(owner) and self.project_properties()))
         else:
             where = it.data(0, Qt.UserRole) if kind == "folder" else self.project.dir
             m.addAction(icon("add_file"), "Add new file", lambda: self.add_new_file(where))
             m.addAction("Add existing file", lambda: self.add_existing_file(where))
             m.addSeparator()
-            m.addAction(icon("properties"), "Project properties", self.project_properties)
+            props()
         m.exec_(self.files.viewport().mapToGlobal(pos))
 
     def _activate_project(self, path):
@@ -1494,11 +1520,31 @@ class MainWindow(QMainWindow):
                                   boot=self._pstate().get("boot"))
         if d.exec_() != QDialog.Accepted:
             return
+        old_lang = self.project.lang
+        new_name = d.new_name()
         try:
             d.apply()
         except OSError as e:
             QMessageBox.warning(self, APP_NAME, f"Cannot save the project: {e}")
             return
+        notes = []
+        if self.project.lang != old_lang:           # main.c <-> main.S
+            try:
+                added, removed = proj.switch_main(self.project, self.project.lang,
+                                                  f"{datetime.date.today():%d.%m.%Y}")
+                self.project.save()
+            except OSError as e:
+                QMessageBox.warning(self, APP_NAME, f"Cannot switch the main file: {e}")
+                added, removed = [], []
+            lang = "assembler" if self.project.lang == "asm" else "C"
+            notes.append(f"Language: {lang}" + "".join(
+                f"; {os.path.basename(p)} added" for p in added) + "".join(
+                f"; {os.path.basename(p)} out of the build (still on the disk)"
+                for p in removed))
+        if new_name:
+            if not self._rename_project(new_name):
+                return
+            notes.append(f"renamed to {new_name}")
         if d.compiler.value():
             self._pstate()["toolchain"] = d.compiler.value()
         else:
@@ -1506,7 +1552,28 @@ class MainWindow(QMainWindow):
         self._pstate()["boot"] = d.boot_value()
         save_settings(self.s)
         self._reload_project()
-        self.statusBar().showMessage("Project saved", 4000)
+        self.statusBar().showMessage("Project saved" + (": " + ", ".join(notes) if notes
+                                                        else ""), 8000)
+
+    def _rename_project(self, new_name):
+        """The active project gets a new name (.cproj, output files, solution entry); the
+        settings SimpleAVR keeps for it move along."""
+        old_key = self._pkey()
+        try:
+            path = proj.rename_project(self.project, new_name, self.solution)
+        except proj.ProjectError as e:
+            QMessageBox.warning(self, APP_NAME, str(e))
+            return False
+        projects = self.s.setdefault("projects", {})
+        projects[norm_path(path)] = projects.pop(old_key, {})
+        self.s["recent"] = [path if norm_path(p) == old_key else p
+                            for p in self.s.get("recent", [])]
+        if norm_path(self.s.get("last_project") or "") == old_key:
+            self.s["last_project"] = path
+        if self.codegen_win is not None:            # its settings file was renamed too
+            self.codegen_win.path = os.path.splitext(path)[0] + ".codegen.json"
+        save_settings(self.s)
+        return True
 
     def packs_dialog(self):
         d = dialogs.PackDialog(self.devdb, self)
@@ -1519,6 +1586,7 @@ class MainWindow(QMainWindow):
     # ── project files ────────────────────────────────────────────────────
     NEW_C = "/*\n * {name}\n */\n\n#include <avr/io.h>\n\n"
     NEW_H = "/*\n * {name}\n */\n\n#ifndef {guard}\n#define {guard}\n\n\n\n#endif /* {guard} */\n"
+    NEW_S = ("/*\n * {name}\n */\n\n#include <avr/io.h>\n\n        .section .text\n\n")
 
     def _save_cproj(self):
         try:
@@ -1533,9 +1601,11 @@ class MainWindow(QMainWindow):
         if self.project is None:
             return
         folder = folder if isinstance(folder, str) and folder else self.project.dir
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Add new file", folder, "C source (*.c);;Header (*.h);;Assembler (*.S);;"
-            "All files (*)")
+        kinds = ["C source (*.c)", "Header (*.h)", "Assembler (*.S)"]
+        if self.project.lang == "asm":
+            kinds = [kinds[2], kinds[1], kinds[0]]
+        path, _ = QFileDialog.getSaveFileName(self, "Add new file", folder,
+                                              ";;".join(kinds + ["All files (*)"]))
         if not path:
             return
         path = os.path.normpath(path)
@@ -1547,7 +1617,8 @@ class MainWindow(QMainWindow):
             ext = os.path.splitext(name)[1]
             guard = re.sub(r"\W", "_", name.upper()) + "_"
             text = self.NEW_H.format(name=name, guard=guard) if ext in proj.HEADER_EXT \
-                else self.NEW_C.format(name=name) if ext in (".c", ".cpp") else ""
+                else self.NEW_C.format(name=name) if ext in (".c", ".cpp") else \
+                self.NEW_S.format(name=name) if ext in (".S", ".s") else ""
             try:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w", encoding="utf-8", newline="\r\n") as f:
@@ -1851,7 +1922,7 @@ class MainWindow(QMainWindow):
             c = ed.textCursor()
             if not c.hasSelection():
                 c.select(QTextCursor.WordUnderCursor)
-            word = c.selectedText() if " " not in c.selectedText() else ""
+            word = c.selectedText() if "" not in c.selectedText() else ""
         text, ok = QInputDialog.getText(self, "Find in files", "Find in the project files",
                                         text=word or self.findbar.find.text())
         if ok and text:
@@ -2531,6 +2602,31 @@ class MainWindow(QMainWindow):
             self.scope_win = simpleavr_scope.ScopeWindow(self.s, self, log=self.log_prog.add)
             self.scope_w = self.scope_win.panel
         w = self.scope_win
+        w.show()
+        if w.isMinimized():
+            w.showNormal()
+        w.raise_()
+        w.activateWindow()
+
+    @staticmethod
+    def _codegen_knows(device):
+        import simpleavr_codegen
+        return simpleavr_codegen.supported(device)
+
+    def codegen_panel(self):
+        """The code generator (ATmega328P/PB, Arduino Nano, ATmega32U4 / Leonardo,
+        ATtiny25/45/85, ATtiny2313/2313A/4313) in a window of its own."""
+        if self.project is None or not self._codegen_knows(self.project.device):
+            QMessageBox.information(self, APP_NAME, "The code generator knows the ATmega328P "
+                                    "(plain or on an Arduino Nano), the ATmega328PB, the "
+                                    "ATmega32U4 (Arduino Leonardo), the ATtiny25/45/85 and "
+                                    "the ATtiny2313/2313A/4313 so far.")
+            return
+        if self.codegen_win is None:
+            import simpleavr_codegen_ui
+            self.codegen_win = simpleavr_codegen_ui.CodeGenWindow(self, self.s)
+            self.codegen_win.load_project()
+        w = self.codegen_win
         w.show()
         if w.isMinimized():
             w.showNormal()
@@ -3972,6 +4068,8 @@ class MainWindow(QMainWindow):
         self._stop_openocd()
         if self.scope_win is not None:
             self.scope_win.shutdown()
+        if self.codegen_win is not None:
+            self.codegen_win.shutdown()
         if getattr(self, "serial_term", None) is not None:
             self.serial_term.close()            # its settings go into self.s
         self._save_project_state()

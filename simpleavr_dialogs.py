@@ -324,6 +324,23 @@ def _low(mask):
 
 
 # ── project properties ───────────────────────────────────────────────────────
+LANGUAGES = (("c", "C"), ("asm", "Assembler (GNU as, .S files)"))
+
+
+def language_combo(current="c", arm=False):
+    """C or assembler; new files, main and the code generator follow it."""
+    cb = QComboBox()
+    for v, t in LANGUAGES:
+        cb.addItem(t, v)
+    cb.setCurrentIndex(max(0, cb.findData(current)))
+    cb.setToolTip("Assembler: main.S, new files .S, the code generator writes .S files; "
+                  "built by avr-gcc like C (C and .S can be mixed)")
+    if arm:
+        cb.setCurrentIndex(0)
+        cb.setEnabled(False)
+    return cb
+
+
 class ProjectDialog(QDialog):
     """Device, clock, compiler and linker settings, programmer: written into the .cproj."""
 
@@ -336,10 +353,16 @@ class ProjectDialog(QDialog):
         tabs = QTabWidget()
         lay.addWidget(tabs, 1)
 
-        # device / clock / programmer
+        # name / device / clock / programmer
         w = QWidget()
         f = QFormLayout(w)
+        self.name = QLineEdit(project.name)
+        self.name.setToolTip("Renames the .cproj and the output files (.elf, .hex); the folder "
+                             "and the solution keep their names")
+        f.addRow("Name", self.name)
         arm = project.arm
+        self.lang = language_combo(project.lang, arm)
+        f.addRow("Language", self.lang)
         names = [n for n in (db.names() if db else []) if devices.is_sam(n) == arm]
         self.device = device_combo(db, project.device, names)
         self.board = QComboBox()                    # an Arduino board: device, clock, boot
@@ -490,6 +513,25 @@ class ProjectDialog(QDialog):
         lay.addLayout(button_row(ok, fixed_button("Cancel", self.reject)))
         self.resize(760, 560)
 
+    def new_name(self):
+        """The new project name, or None when it stays."""
+        n = self.name.text().strip()
+        return n if n and n != self.p.name else None
+
+    def accept(self):
+        n = self.new_name()
+        if n is not None:
+            path = os.path.join(self.p.dir, n + ".cproj")
+            if not proj.PROJECT_NAME_RE.match(n) or n.endswith((".", " ")):
+                QMessageBox.warning(self, "Project properties", f"'{n}' is no valid project "
+                                    "name (letters, digits, _ - . and spaces).")
+                return
+            if os.path.normcase(path) != os.path.normcase(self.p.path) and \
+                    os.path.exists(path):
+                QMessageBox.warning(self, "Project properties", f"{path} exists already.")
+                return
+        super().accept()
+
     def _board_changed(self):
         """A board sets the device, the clock and its bootloader."""
         bd = bootmod.board(self.board.currentData() or "")
@@ -614,6 +656,9 @@ class ProjectDialog(QDialog):
             p.set_device(dev)           # after the settings: it fixes includes / linker script
         p.set_tool(self.tool.currentData() or "", self.serial.text().strip(),
                    self.iface.currentData() or "", self.clock.value() * 1000)
+        if not p.arm and (self.lang.currentData() != p.lang or
+                          "SimpleAvrLanguage" in p.props):
+            p.set_lang(self.lang.currentData())
         p.save()
 
 
@@ -668,7 +713,9 @@ class NewProjectDialog(QDialog):
         self.boot_port.setEditable(True)
         for port, desc in bootmod.list_ports():
             self.boot_port.addItem(desc if port in desc else f"{port}  {desc}", port)
+        self.lang = language_combo(settings.get("new_lang", "c"))
         f.addRow("Name", self.name)
+        f.addRow("Language", self.lang)
         f.addRow("Location", fw)
         f.addRow("Board", self.board)
         f.addRow("Category", self.category)
@@ -740,6 +787,7 @@ class NewProjectDialog(QDialog):
                                                                            "stk500"):
             self.tool.setCurrentIndex(max(0, self.tool.findData("atmelice")))
         self._set_tool_dev(dev)
+        self.lang.setEnabled(dev is None or not dev.is_arm)
         if self.board.currentData():
             return
         if dev is not None and dev.arch == "AVR8X" and self.f_cpu.value() == 8000000:
@@ -774,7 +822,8 @@ class NewProjectDialog(QDialog):
                                          f"{datetime.date.today():%d.%m.%Y}",
                                          flash_start=start, board=bd[0] if bd else "",
                                          led=info["led"] if info and
-                                         dev.name == bd[1] else None)
+                                         dev.name == bd[1] else None,
+                                         lang="c" if dev.is_arm else self.lang.currentData())
         except (OSError, proj.ProjectError) as e:
             QMessageBox.warning(self, "New project", str(e))
             return
@@ -782,6 +831,7 @@ class NewProjectDialog(QDialog):
                      "protocol": bd[3] if bd else "auto", "baud": bd[4] if bd else 0,
                      "offset": start, "board": bd[0] if bd else ""}
         self.settings["new_device"] = dev.name
+        self.settings["new_lang"] = self.lang.currentData()
         self.settings["new_f_cpu"] = self.f_cpu.value()
         self.settings["new_tool"] = self.tool.currentData() or ""
         self.settings["new_board"] = self.board.currentData() or ""

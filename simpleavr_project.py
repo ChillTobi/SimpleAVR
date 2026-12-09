@@ -336,6 +336,10 @@ class Project:
             self.output_name = self.name
         self.device = self.props.get("avrdevice", "")
         self.language = self.props.get("Language", "C")
+        # SimpleAVR's choice C / assembler (GNU as, .S): new files, main and the code
+        # generator follow it (Studio ignores the property)
+        self.lang = "asm" if not self.arm and self.props.get(
+            "SimpleAvrLanguage", "").lower() in ("asm", "assembler") else "c"
         self.sources = []
         self.files = []
         self.folders = []
@@ -664,6 +668,11 @@ class Project:
         self.props[name] = str(value)
         self.modified = True
 
+    def set_lang(self, lang):
+        """'c' or 'asm' (AVR only)."""
+        self.set_prop("SimpleAvrLanguage", "Assembler" if lang == "asm" else "C")
+        self.lang = "asm" if lang == "asm" and not self.arm else "c"
+
     def _config_group(self, cfg):
         for pg in self.root.iter(NS + "PropertyGroup"):
             m = re.search(r"'\$\(Configuration\)'\s*==\s*'([^']+)'", pg.get("Condition", ""))
@@ -977,6 +986,40 @@ int main(void)
     }}
 }}
 """
+def main_asm_text(name, date, device, f_cpu, board="", led=None, usb=False):
+    """main.S of a new assembler project (an Arduino board: blinks its LED)."""
+    head = (f"/*\n * {name}.S\n *\n * Created: {date}\n * Device:  {device}\n" +
+            (f" * Board:   {board} (LED: D13 = P{led[0]}{led[1]})\n" if board and led else "") +
+            " *\n * GNU assembler with the C preprocessor (avr-gcc): the register names come "
+            "from\n * <avr/io.h>. in / out / sbi / cbi take _SFR_IO_ADDR(REG), lds / sts "
+            "take\n * _SFR_MEM_ADDR(REG). Functions called from C keep r2-r17, r28, r29 and "
+            "r1 = 0.\n */\n\n#include <avr/io.h>\n\n        .section .text\n"
+            "        .global main\nmain:\n")
+    if not (board and led):
+        return head + "loop:\n        rjmp    loop\n"
+    port, bit = led
+    loops = max(1, f_cpu // 2 // 5)           # 500 ms, 5 cycles a loop
+    return head + (("        sts     _SFR_MEM_ADDR(USBCON), r1       // USB controller off "
+                    "(left on by the bootloader)\n") if usb else "") + (
+        f"        sbi     _SFR_IO_ADDR(DDR{port}), {bit}        // the LED pin is an output\n"
+        "loop:\n"
+        f"        sbi     _SFR_IO_ADDR(PIN{port}), {bit}        // LED on / off (writing PINx "
+        "toggles)\n"
+        "        rcall   delay_500ms\n"
+        "        rjmp    loop\n\n"
+        f"/* about 500 ms at {f_cpu} Hz: {loops} loops of 5 cycles */\n"
+        "delay_500ms:\n"
+        f"        ldi     r18, lo8({loops})\n"
+        f"        ldi     r19, hi8({loops})\n"
+        f"        ldi     r20, hlo8({loops})\n"
+        "1:      subi    r18, 1\n"
+        "        sbci    r19, 0\n"
+        "        sbci    r20, 0\n"
+        "        brne    1b\n"
+        "        ret\n")
+
+
+
 # ATmega32U4 boards: the bootloader leaves the USB controller running; its interrupt has
 # no handler in a program without USB
 MAIN_USB_OFF = """    USBCON = 0;                         // USB controller off (left on by the bootloader)
@@ -1102,7 +1145,7 @@ def signature_text(dev):
 
 
 def new_project(folder, name, dev, f_cpu, tool_name="", serial="", interface="",
-                clock_hz=0, date="", flash_start=0, board="", led=None):
+                clock_hz=0, date="", flash_start=0, board="", led=None, lang="c"):
     """Create <folder>/<name>.atsln and <folder>/<name>/<name>.cproj with main.c (for an
     Arduino board (board, led=(port, bit)) one that blinks the LED).
     Returns the path of the .cproj."""
@@ -1129,12 +1172,25 @@ def new_project(folder, name, dev, f_cpu, tool_name="", serial="", interface="",
         tool=f"com.atmel.avrdbg.tool.{tool_name}" if tool_name else "",
         serial=serial, signature=signature_text(dev),
         interface=iface, clock=int(clock_hz), configs="\n".join(configs))
+    asm = lang == "asm"
+    if asm:
+        text = text.replace('<Compile Include="main.c">', '<Compile Include="main.S">')
+        text = text.replace("    <Language>C</Language>\n",
+                            "    <Language>C</Language>\n"
+                            "    <SimpleAvrLanguage>Assembler</SimpleAvrLanguage>\n")
     with open(cproj, "w", encoding="utf-8", newline="\r\n") as f:
         f.write(text)
     sln = os.path.join(folder, name + ".atsln")
     if not os.path.exists(sln):
         with open(sln, "w", encoding="utf-8-sig", newline="\r\n") as f:
             f.write(ATSLN_TEMPLATE.format(name=name, guid=guid, GUID=guid.upper()))
+    if asm:
+        main = os.path.join(pdir, "main.S")
+        if not os.path.exists(main):
+            with open(main, "w", encoding="utf-8", newline="\n") as f:
+                f.write(main_asm_text(name, date, dev.name, int(f_cpu), board, led,
+                                      dev.name.upper().endswith("U4")))
+        return cproj
     main = os.path.join(pdir, "main.c")
     if not os.path.exists(main):
         with open(main, "w", encoding="utf-8", newline="\n") as f:
@@ -1211,6 +1267,110 @@ def solution_projects(path):
         if os.path.exists(p) and p not in out:
             out.append(p)
     return out
+
+
+_MAIN_C = re.compile(r"\bint\s+main\s*\(\s*(void)?\s*\)")
+_MAIN_ASM = re.compile(r"^\s*\.glob(a)?l\s+main\b", re.M)
+
+
+def defines_main(path):
+    """The source defines main() (C) or a global main label (assembler)."""
+    try:
+        text = open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return False
+    if os.path.splitext(path)[1] in (".S", ".s"):
+        return bool(_MAIN_ASM.search(text))
+    return bool(_MAIN_C.search(text))
+
+
+def switch_main(prj, lang, date=""):
+    """After a change of the language: the sources of the other language that define main
+    leave the build (they stay on the disk), main.S / main.c comes in (an existing one is
+    taken, else a new one is written). Returns (added, removed) paths; save the project."""
+    asm = lang == "asm"
+    new_main = os.path.join(prj.dir, "main.S" if asm else "main.c")
+    removed = [p for p in prj.sources
+               if (os.path.splitext(p)[1] in (".S", ".s")) != asm and defines_main(p)]
+    for p in removed:
+        prj.remove_file(p)
+    added = []
+    if not any(defines_main(p) for p in prj.sources):
+        if not os.path.exists(new_main):
+            with open(new_main, "w", encoding="utf-8", newline="\n") as f:
+                if asm:
+                    f.write(main_asm_text(prj.name, date, prj.device))
+                else:
+                    f.write(MAIN_TEMPLATE.format(name=prj.name, date=date,
+                                                 device=prj.device))
+        if prj.add_file(new_main):
+            added.append(new_main)
+    return added, removed
+
+
+PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\- ]*$")
+
+
+def rename_project(prj, new_name, solution=None):
+    """Renames a project: <new>.cproj in the same folder, its Name / AssemblyName /
+    RootNamespace (the output files), its entry in the solution and SimpleAVR's file
+    <name>.codegen.json. The folder and the solution keep their names. Returns the new
+    path; raises ProjectError."""
+    new_name = new_name.strip()
+    if not PROJECT_NAME_RE.match(new_name) or new_name.endswith((".", " ")):
+        raise ProjectError(f"'{new_name}' is no valid project name (letters, digits, _ - . "
+                           "and spaces).")
+    old_name, old_path = prj.name, prj.path
+    new_path = os.path.join(prj.dir, new_name + ".cproj")
+    same_file = os.path.normcase(new_path) == os.path.normcase(old_path)
+    if not same_file and os.path.exists(new_path):
+        raise ProjectError(f"{new_path} exists already.")
+    for tag in ("AssemblyName", "Name", "RootNamespace"):
+        if prj.props.get(tag) == old_name:
+            prj.set_prop(tag, new_name)
+    try:
+        if same_file:                               # only the case changes
+            os.replace(old_path, new_path)
+        prj.path, prj.name = new_path, new_name
+        prj.save()
+        if not same_file:
+            os.remove(old_path)
+    except OSError as e:
+        prj.path, prj.name = old_path, old_name
+        raise ProjectError(f"cannot rename the project: {e}") from e
+    prj.output_name = prj.props.get("AssemblyName") or new_name
+    if "$(" in prj.output_name:
+        prj.output_name = new_name
+    old_cg = os.path.splitext(old_path)[0] + ".codegen.json"
+    new_cg = os.path.splitext(new_path)[0] + ".codegen.json"
+    if os.path.exists(old_cg) and not os.path.exists(new_cg):
+        os.replace(old_cg, new_cg)
+    if solution:
+        _rename_in_solution(solution, old_path, new_path, new_name)
+    return new_path
+
+
+def _rename_in_solution(sln, old_path, new_path, new_name):
+    """The project's line in the .atsln: its display name and its .cproj path."""
+    try:
+        raw = open(sln, "rb").read()
+    except OSError:
+        return
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig", errors="replace")
+    base = os.path.dirname(sln)
+    want = os.path.normcase(os.path.normpath(old_path))
+
+    def fix(m):
+        p = os.path.normcase(os.path.normpath(os.path.join(base, m.group(3))))
+        if p != want:
+            return m.group(0)
+        rel = os.path.join(os.path.dirname(m.group(3)), new_name + ".cproj")
+        return f'{m.group(1)}"{new_name}", "{rel}"'
+    new = re.sub(r'(Project\("[^"]*"\)\s*=\s*)"([^"]*)",\s*"([^"]+\.cproj)"', fix, text)
+    if new != text:
+        with open(sln, "wb") as f:
+            f.write((b"\xef\xbb\xbf" if bom else b"") + new.encode("utf-8"))
 
 
 def project_from_solution(path):

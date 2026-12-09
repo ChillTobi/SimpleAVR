@@ -1730,9 +1730,9 @@ class Avr:
                 return self.op_push, (d5,)
             return self.op_bad, (w,)
         if g == 2:
-            if (w & 0xFF0F) == 0x9408:
+            if (w & 0xFF8F) == 0x9408:             # SEC ... SEI
                 return self.op_bset, ((w >> 4) & 7,)
-            if (w & 0xFF0F) == 0x9488:
+            if (w & 0xFF8F) == 0x9488:             # CLC ... CLI
                 return self.op_bclr, ((w >> 4) & 7,)
             simple = {0x9508: self.op_ret, 0x9518: self.op_reti, 0x9588: self.op_sleep,
                       0x9598: self.op_break, 0x95A8: self.op_nop, 0x95E8: self.op_spm,

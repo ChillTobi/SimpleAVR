@@ -362,6 +362,12 @@ def draw_icon(name, s=64):
         p.setPen(accent)
         p.drawPolyline(QPolygonF([QPointF(16, 24), QPointF(24, 32), QPointF(16, 40)]))
         p.drawLine(QPointF(28, 42), QPointF(44, 42))
+    elif name == "codegen":                            # chip -> code
+        _chip(p, 10, 14, 22, 36, 3)
+        p.setPen(QPen(QColor(ICON_ACCENT), 5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        p.drawPolyline(QPolygonF([QPointF(46, 20), QPointF(39, 32), QPointF(46, 44)]))
+        p.drawPolyline(QPolygonF([QPointF(52, 20), QPointF(59, 32), QPointF(52, 44)]))
     elif name == "app":
         _chip(p, 14, 10, 36, 44, 5)
         p.setPen(Qt.NoPen); p.setBrush(QColor(ICON_ACCENT))
@@ -416,6 +422,7 @@ def fixed_button(text, slot, parent=None, tip=None):
 def button_row(*buttons):
     lay = QHBoxLayout()
     lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(6)
     lay.addStretch(1)
     for b in buttons:
         lay.addWidget(b)

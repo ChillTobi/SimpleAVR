@@ -2,7 +2,8 @@
 pin derivative chosen in the window (14 .. 64 pins, SOIC / DIP or VQFN pin numbers) with the
 flash size of the project's device, a click on a pin gives it its function; pages with the
 settings of the peripherals (clock, USARTs, SPIs, TWIs, TCA / TCB / TCD / TCE / TCF timers,
-ADC, DAC, AC, ZCD, CCL, events, OPAMP, RTC), a preview of the code and Generate. The drawing, the pages and Generate are
+ADC, DAC, AC, ZCD, CCL, events, OPAMP, RTC, the
+AVR DU's USB), a preview of the code and Generate. The drawing, the pages and Generate are
 those of the AVR window (simpleavr_codegen_ui), driven by simpleavr_codegen_dx."""
 
 import os
@@ -24,7 +25,7 @@ PAGES = ((("pin", "Pin", None), ("system", "System", "#a0a0a0")) +
          tuple((i, i.upper(), _COL[i.rstrip("0123456789")]) for i in dx.ACS + dx.ZCDS) +
          tuple((i, i.upper(), "analog") for i in dx.OPS) +
          tuple((i, i.upper(), "logic") for i in dx.LUTS) +
-         (("evsys", "Events", "event"), ("rtc", "RTC", "clock"),
+         (("evsys", "Events", "event"), ("rtc", "RTC", "clock"), ("usb", "USB", "usb"),
           ("code", "Code preview", None)))
 
 
@@ -46,7 +47,9 @@ class _FreqProxy:
         real = dx.fit_timer(self.win.cfg, self.t, self.win.f_cpu, hz)
         self.win.status.setText(
             f"{self.t.upper()}: {dx.fmt_hz(hz)} cannot be reached" if real is None else
-            f"{self.t.upper()}: period {self.win.cfg[self.t]['period']}: {dx.fmt_hz(real)}")
+            f"{self.t.upper()}: " + ("increment" if dx.tcf_nco(self.win.cfg, self.t) else
+                                     "period") +
+            f" {self.win.cfg[self.t]['period']}: {dx.fmt_hz(real)}")
 
 
 class DxCodeGenWindow(CodeGenWindow):
@@ -55,7 +58,7 @@ class DxCodeGenWindow(CodeGenWindow):
 
     @staticmethod
     def page_shown(cfg, key):
-        if key in dx.ALL_INSTANCES_LOWER or key == "dac":
+        if key in dx.ALL_INSTANCES_LOWER or key in ("dac", "usb"):
             return dx.has(cfg, key)
         return True
 
@@ -382,6 +385,32 @@ class DxCodeGenWindow(CodeGenWindow):
             return "<br>".join(out)
         p.info(clock_hint)
         p.spin("Supply voltage (VDD)", d, "vdd_mv", 1800, 5500, " mV")
+        pll = lambda c: c["pll"]                        # noqa: E731
+        has_pll = dx.has_pll                            # noqa: E731
+
+        def put_pll(key):
+            def put(c, v):
+                c["pll"][key] = v
+                dx.set_clock(c)
+            return put
+        p.section("PLL (for TCF0 and the CCL)", vis=has_pll)
+        p.combo("Source", pll, "src", list(dx.PLL_SOURCES), put=put_pll("src"), vis=has_pll)
+        p.combo("Source divider", pll, "srcdiv",
+                [(v, "Off (/ 1)" if v == 1 else f"/ {v}") for v in dx.PLL_SRCDIVS],
+                put=put_pll("srcdiv"), vis=has_pll)
+        p.combo("Multiplier", pll, "mul", [(v, f"x {v}") for v in dx.PLL_MULS],
+                put=put_pll("mul"), vis=has_pll)
+        p.combo("Output divider", pll, "div", [(1, "Off (/ 1)"), (2, "/ 2")],
+                put=put_pll("div"), vis=has_pll)
+
+        def pll_hint(c):
+            if not has_pll(c):
+                return ""
+            u = dx.pll_users(c)
+            return (f"PLL {dx.fmt_hz(dx.pll_hz(c))} (input {dx.fmt_hz(dx.pll_input_hz(c))}). "
+                    + (f"Used by {', '.join(u)}; system_init() starts it." if u else
+                       "It runs when TCF0 or a LUT takes the clock 'PLL'."))
+        p.info(pll_hint)
         p.section("Watchdog")
         p.combo("Watchdog", d, "wdt", [("off", "Off"), ("on", "Reset")])
         p.combo("Time-out", d, "wdt_period", list(dx.WDT_PERIODS),
@@ -483,7 +512,8 @@ class DxCodeGenWindow(CodeGenWindow):
         what = ("16 bit, 3 compare channels (WO0 .. WO2). " if tca else
                 "16 bit, 4 compare channels (WO0 .. WO3; with the WEX dead time channel n "
                 "drives WO2n and WO2n+1). " if tce else
-                "24 bit, frequency output at WO0 or a periodic interrupt. " if tcf else
+                "24 bit: a frequency at WO0, 8 bit PWM at WO0 / WO1, a numerically "
+                "controlled oscillator (NCO) at WO0 or a periodic interrupt. " if tcf else
                 "16 bit, 1 output (WO). ")
         p = Page(self, T, lambda c: (
             f"timer.c / timer.h: {T}, " + what +
@@ -502,13 +532,18 @@ class DxCodeGenWindow(CodeGenWindow):
             p.combo("Prescaler", d, "presc", [(k, f"clock / {k}") for k in dx.TCA_PRESC],
                     en=on)
         elif tcf:
-            p.combo("Clock", d, "clock", list(dx.TCF_CLOCKS), en=on)
+            def put_tcf_clock(c, v):
+                c[t]["clock"] = v
+                dx.set_clock(c)                 # the PLL from EXTCLK takes its pin
+            p.combo("Clock", d, "clock", lambda c: dx.tcf_clocks(c), en=on, put=put_tcf_clock)
             p.combo("Prescaler", d, "presc", [(k, f"clock / {k}") for k in dx.TCF_PRESC],
                     en=on)
         else:
             p.combo("Clock", d, "clock", [(k, txt) for k, txt, _ in dx.TCB_CLOCKS], en=on)
         split = lambda c: tca and c[t]["mode"] == "split"     # noqa: E731
-        p.spin(lambda c: "Period of WO0..2 (LPER)" if split(c) else "Period (TOP)", d,
+        p.spin(lambda c: "Period of WO0..2 (LPER)" if split(c) else
+               "NCO increment (CMP)" if dx.tcf_nco(c, t) else
+               "Period (CMP2)" if tcf and c[t]["mode"] == "pwm8" else "Period (TOP)", d,
                "period", 1, lambda c: dx.timer_max(c, t), en=on, group=True)
         if tca:
             p.spin("Period of WO3..5 (HPER)", d, "hperiod", 1, 255, en=on, vis=split)
@@ -535,7 +570,18 @@ class DxCodeGenWindow(CodeGenWindow):
                 p.spin("Dead time, low side (DTLS)", d, "dead_ls", 0, 255, " clocks", en=dt)
                 p.spin("Dead time, high side (DTHS)", d, "dead_hs", 0, 255, " clocks", en=dt)
         elif tcf:
-            pass
+            pwm8 = lambda c: on(c) and c[t]["mode"] == "pwm8"   # noqa: E731
+            for ch in range(2):
+                def get(c, ch=ch):
+                    return c[t]["duty"][ch]
+
+                def put(c, v, ch=ch):
+                    c[t]["duty"][ch] = v
+                p.spin(f"Duty cycle WO{ch} (CMP{ch})", d, None, 0, 100, " %", get=get,
+                       put=put, en=pwm8)
+            p.combo("Pulse length (WGPULSE)", d, "pulse",
+                    [(n, f"{n} clock{'s' if n > 1 else ''}") for n in dx.TCF_PULSES],
+                    en=lambda c: on(c) and c[t]["mode"] == "ncopf")
         else:
             p.spin("Duty cycle at the start", d, "duty", 0, 100, " %",
                    en=lambda c: on(c) and c[t]["mode"] == "pwm8")
@@ -556,7 +602,10 @@ class DxCodeGenWindow(CodeGenWindow):
                          if c[t]["irq"] else "."))
             return (f"{dx.fmt_hz(hz)}, one step {dx.fmt_hz(dx.timer_clock(c, t, self.f_cpu))}. "
                     + (f"Outputs: {outs}. " if outs else "") +
-                    (f"{t}_set_compare(), " if tcf else f"{t}_set_duty(), ") +
+                    (f"{t}_set_compare(), " if tcf and c[t]["mode"] != "pwm8" else
+                     f"{t}_set_duty(), ") +
+                    ("The NCO's frequency steps are f x 1 / 2^24; its output jitters by one "
+                     "clock. " if dx.tcf_nco(c, t) else "") +
                     (f"{t}_set_period(), " if tca or tce else "") +
                     f"{t}_start() / {t}_stop()" +
                     (f"; the interrupt runs the user code {t}_"
@@ -754,8 +803,12 @@ class DxCodeGenWindow(CodeGenWindow):
         p.combo("Filter", d, "filter", list(dx.CCL_FILTERS), en=on)
         p.check("Edge detector (needs a filter)", d, "edge", en=on,
                 tip="A pulse of one clock at each rising edge of the output")
-        p.combo("Clock", d, "clock", lambda c: dx.ccl_clocks(c), en=on,
-                tip="The clock of the filter, the edge detector and the sequencer")
+        def put_clock(c, v):
+            c[x]["clock"] = v
+            dx.set_clock(c)                     # the PLL from EXTCLK takes its pin
+        p.combo("Clock", d, "clock", lambda c: dx.ccl_clocks(c), en=on, put=put_clock,
+                tip="The clock of the filter, the edge detector and the sequencer (PLL: "
+                    "see the System page)")
         p.combo("Interrupt", d, "irq", list(dx.EDGES), en=on)
         if n % 2 == 0:
             def get_seq(c):
@@ -871,6 +924,43 @@ class DxCodeGenWindow(CodeGenWindow):
         p.combo("Period", d, "period", list(dx.RTC_PERIODS), en=on)
         p.check("Interrupt (user code rtc_pit)", d, "irq", en=on)
         return p
+
+
+def _page_usb(self):
+    p = Page(self, "USB serial", "usb.c / usb.h: the USB of the AVR DU as a serial port (CDC "
+             "ACM) at DP / DM. The PC shows a COM port; usb_putc(), usb_puts(), usb_write(), "
+             "usb_getc(), usb_read(), usb_available(), usb_flush().")
+    d = lambda c: c["usb"]                              # noqa: E731
+    g, s = self._use("usb")
+    p.check("Use the USB serial", d, None, get=g, put=s)
+    on = lambda c: dx.used(c, "usb")                    # noqa: E731
+    p.check("printf() / scanf() through the USB serial (stdio)", d, "stdio", en=on)
+    p.section("Clock and supply")
+    p.check("Tune the OSCHF to the USB frames (SOF)", d, "sof_tune", en=on,
+            tip="USB full speed needs a clock within 0.25 %: the OSCHF follows the host's "
+                "1 ms frames, no crystal is needed")
+    p.combo("VUSB", d, "vusb", list(dx.USB_VUSB), en=on)
+    p.info(lambda c: "" if not on(c) else
+           f"VDD is {c['system']['vdd_mv']} mV (System page). " +
+           ("The USB regulator makes the 3.3 V at VUSB: a capacitor at VUSB. "
+            if c["usb"]["vusb"] == "reg" else
+            "VUSB is connected to the 3.3 V VDD, the regulator is off. ") +
+           "DP / DM go straight to the connector.")
+    p.section("Device")
+    p.spin("Vendor ID (VID)", d, "vid", 0, 0xFFFF, hexa=True, en=on)
+    p.spin("Product ID (PID)", d, "pid", 0, 0xFFFF, hexa=True, en=on)
+    p.text("Manufacturer", d, "manufacturer", en=on, maxlen=60)
+    p.text("Product", d, "product", en=on, maxlen=60)
+    p.text("Serial number (empty: none)", d, "serial", en=on, maxlen=60)
+    p.spin("Current from the bus", d, "power_ma", 2, 500, " mA", en=on)
+    p.info(lambda c: "" if not on(c) else
+           "VID 0x1209 / PID 0x0001 is a test ID of pid.codes, for development only. "
+           "Windows 10 / 11, Linux and macOS take the device without a driver (CDC ACM with "
+           "an interface association).")
+    return p
+
+
+DxCodeGenWindow._page_usb = _page_usb
 
 
 def _bind(key):

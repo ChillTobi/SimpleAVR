@@ -11,10 +11,11 @@ EB's fixed 20 MHz OSCHF, the crystal oscillator, ...) comes from its io header. 
 selects the PORTMUX route that has the signal there. The pin data comes from the device
 packs (simpleavr_codegen_dx_data). generate() turns the settings into C files for avr-libc
 (<avr/io.h> of the AVR-Dx / AVR-Ex pack): board.h, system.c/h (clock: OSCHF with auto-tune,
-the crystal oscillator, external clock, prescaler; watchdog), gpio.c/h, usartN.c/h,
-spiN.c/h, twiN.c/h, timer.c/h (TCA with split mode, TCB, TCD, TCE / WEX, TCF), adc.c/h,
-dac.c/h, ac.c/h, zcd.c/h, ccl.c/h, evsys.c/h, opamp.c/h, rtc.c/h and, when asked for,
-main.c. The USB of the AVR DU is not generated (its pins stay USB).
+the crystal oscillator, external clock, prescaler, the AVR EB's PLL; watchdog), gpio.c/h,
+usartN.c/h, spiN.c/h, twiN.c/h, timer.c/h (TCA with split mode, TCB, TCD, TCE / WEX, TCF
+with frequency, 8 bit PWM and NCO), adc.c/h, dac.c/h, ac.c/h, zcd.c/h, ccl.c/h, evsys.c/h,
+opamp.c/h, rtc.c/h, usb.c/h (the AVR DU's USB as a serial port, CDC ACM) and, when asked
+for, main.c.
 
 The same interface as simpleavr_codegen (the AVR code generator): the window of
 simpleavr_codegen_ui works with this module. Code between /* USER CODE BEGIN x */ and
@@ -273,7 +274,7 @@ def instances(target):
 def has(cfg_or_target, per):
     """The target (or the settings' chip) has the instance ('usart0', 'dac', 'wex0', ...)."""
     tg = _tg(cfg_or_target)
-    if per in ("dac", "adc"):
+    if per in ("dac", "adc", "usb"):
         per += "0"
     if per not in instances(tg):
         return False
@@ -481,7 +482,44 @@ TCA_PRESC = (1, 2, 4, 8, 16, 64, 256, 1024)
 TCE_PRESC = TCA_PRESC
 TCF_PRESC = (1, 2, 4, 8, 16, 32, 64, 128)
 TCF_CLOCKS = (("clkper", "System clock (CLK_PER)"), ("oschf", "OSCHF (20 MHz)"),
-              ("osc32k", "Internal 32.768 kHz (OSC32K)"))
+              ("osc32k", "Internal 32.768 kHz (OSC32K)"), ("pll", "PLL"))
+TCF_PULSES = (1, 2, 4, 8, 16, 32, 64, 128)     # WGPULSE: the high time of an NCO pulse
+NCO_BITS = 24                                   # the NCO adds CMP to the 24 bit CNT
+PLL_MULS = (8, 16)
+PLL_SRCDIVS = (1, 2, 4, 6)
+PLL_SOURCES = (("oschf", "OSCHF"), ("extclk", "External clock at EXTCLK"))
+
+
+def tcf_clocks(cfg_or_target):
+    have = feat(cfg_or_target, "tcf_clk")
+    return [(k, t) for k, t in TCF_CLOCKS if k.upper() in have]
+
+
+def has_pll(cfg_or_target):
+    """The AVR EB's PLL (8x / 16x of the OSCHF or EXTCLK) for TCF0 and the CCL."""
+    return "PLL" in feat(cfg_or_target, "tcf_clk")
+
+
+def pll_users(cfg):
+    """The parts that run from the PLL: ['TCF0', 'LUT1', ...]."""
+    if not has_pll(cfg):
+        return []
+    out = [t.upper() for t in TCFS if has(cfg, t) and used(cfg, t) and
+           cfg[t]["clock"] == "pll"]
+    return out + [lt.upper() for lt in LUTS if has(cfg, lt) and used(cfg, lt) and
+                  cfg[lt]["clock"] == "PLL"]
+
+
+def pll_input_hz(cfg):
+    s = cfg["system"]
+    k = cfg["pll"]
+    src = s["oschf"] if k["src"] == "oschf" else s["extclk_hz"]
+    return src / int(k["srcdiv"])
+
+
+def pll_hz(cfg):
+    k = cfg["pll"]
+    return pll_input_hz(cfg) * int(k["mul"]) / int(k["div"])
 TCB_CLOCKS = (("div1", "Clock / 1", 1), ("div2", "Clock / 2", 2))
 TCB_DIV = {k: d for k, _, d in TCB_CLOCKS}
 ADC_REFS = (("vdd", "VDD"), ("1v024", "Internal 1.024 V"), ("2v048", "Internal 2.048 V"),
@@ -512,6 +550,8 @@ def adc_new(cfg_or_target):
 
 def adc_gain(cfg):
     return int(cfg["adc"].get("gain", 1)) if feat(cfg, "adc_pga") else 1
+USB_TEST_VID, USB_TEST_PID = 0x1209, 0x0001   # pid.codes' test IDs: for the desk only
+USB_VUSB = (("reg", "USB regulator (VDD 5 V)"), ("vdd", "At VDD (3.3 V)"))
 RTC_PERIODS = tuple((n, f"{n} cycles" + (f" ({n * 1000 / 32768:.4g} ms)" if n < 32768 else
                                           " (1 s)")) for n in (4, 8, 16, 32, 64, 128, 256,
                                                               512, 1024, 2048, 4096, 8192,
@@ -536,7 +576,7 @@ def _timer_defaults(t):
                 "irq": False, "dti": False, "dead_ls": 4, "dead_hs": 4}
     if t.startswith("tcf"):
         return {"on": False, "mode": "frq", "clock": "clkper", "presc": 1, "period": 9999,
-                "irq": False}
+                "irq": False, "duty": [50, 50], "pulse": 1}
     return {"on": False, "mode": "pwm8", "clock": "div2", "period": 255, "duty": 50,
             "irq": False}
 
@@ -559,6 +599,10 @@ def default_config(target="da28", flash=128, s=False):
                 "accum": 1, "temp": False, "gain": 1},
         "dac": {"ref": "vdd"},
         "rtc": {"on": False, "clock": "osc32k", "period": 1024, "irq": True},
+        "pll": {"src": "oschf", "srcdiv": 1, "mul": 8, "div": 2},   # AVR EB
+        "usb": {"on": False, "stdio": False, "vid": USB_TEST_VID, "pid": USB_TEST_PID,
+                "manufacturer": "SimpleAVR", "product": "AVR DU serial", "serial": "",
+                "power_ma": 100, "sof_tune": True, "vusb": "reg"},   # AVR DU
         "acref": {"ref": "2v048"},              # VREF.ACREF: the DACREF of the comparators
         "ccl": {"seq": ["DISABLE"] * 3},        # the sequencers of LUT0/1, 2/3, 4/5
         "evsys": {"ch": [{"gen": "OFF", "users": ["OFF"] * 3} for _ in range(10)]},
@@ -704,7 +748,7 @@ def set_clock(cfg):
         want.update({f: cp[f] for f in ("xtal32k1", "xtal32k2") if f in cp})
     if s["clock"] == "xoschf":
         want.update({f: cp[f] for f in ("xtalhf1", "xtalhf2") if f in cp})
-    if s["clock"] == "extclk" and "extclk" in cp:
+    if (s["clock"] == "extclk" or pll_extclk(cfg)) and "extclk" in cp:
         want["extclk"] = cp["extclk"]
     if s["clkout"] and "clkout" in cp:
         want["clkout"] = cp["clkout"]
@@ -721,6 +765,11 @@ def set_clock(cfg):
     return changed
 
 
+def pll_extclk(cfg):
+    """The PLL runs from EXTCLK (its pin is then taken)."""
+    return "pll" in cfg and cfg["pll"]["src"] == "extclk" and bool(pll_users(cfg))
+
+
 def _release(cfg, pin):
     cfg["pins"][pin]["func"] = "unused"
 
@@ -733,14 +782,14 @@ def modules(cfg, lang="c"):
             out.append(i)
     if any(used(cfg, t) for t in TIMERS + TCDS if has(cfg, t)):
         out.append("timer")
-    for m in ("adc", "dac", "rtc", "ac", "zcd", "ccl", "evsys", "opamp"):
+    for m in ("adc", "dac", "rtc", "ac", "zcd", "ccl", "evsys", "opamp", "usb"):
         if used(cfg, m):
             out.append(m)
     return out
 
 
 MODULES = ("gpio",) + USARTS + SPIS + TWIS + ("timer", "adc", "dac", "rtc", "ac", "zcd", "ccl",
-                                              "evsys", "opamp")
+                                              "evsys", "opamp", "usb")
 GROUPS = {"ac": ACS, "zcd": ZCDS, "ccl": LUTS, "opamp": OPS}
 
 
@@ -830,6 +879,8 @@ def used(cfg, per):
             has(cfg, o) and cfg[o]["on"] and cfg[o]["pos"] == "dac" for o in OPS)
     if per == "rtc":
         return bool(cfg["rtc"]["on"])
+    if per == "usb":
+        return has(cfg, "usb") and bool(cfg["usb"]["on"])
     return False
 
 
@@ -881,6 +932,9 @@ def switch(cfg, per, on):
     if per == "rtc":
         cfg["rtc"]["on"] = on
         return set_clock(cfg), busy
+    if per == "usb":                            # DP / DM / VUSB are its own pads
+        cfg["usb"]["on"] = on
+        return set(), busy
     if on:
         if per == "dac":
             sigs = [("dac", fixed(tg, "DAC0_OUT"))]
@@ -1055,7 +1109,7 @@ def timer_max(cfg, t):
     if t.startswith("tce"):
         return 65535
     if t.startswith("tcf"):
-        return 0xFFFFFF
+        return 255 if cfg[t]["mode"] == "pwm8" else 0xFFFFFF
     return 255 if cfg[t]["mode"] == "pwm8" else 65535
 
 
@@ -1079,8 +1133,14 @@ def tcd_source_hz(cfg, f=None):
 
 def tcf_source_hz(cfg, f=None):
     k = cfg["tcf0"]["clock"]
+    if k == "pll":
+        return pll_hz(cfg)
     return {"oschf": cfg["system"]["oschf"], "osc32k": 32768}.get(
         k, f if f is not None else cfg["system"]["f_cpu"])
+
+
+def tcf_nco(cfg, t):
+    return t.startswith("tcf") and cfg[t]["mode"] in ("ncopf", "ncofdc")
 
 
 def timer_clock(cfg, t, f):
@@ -1099,6 +1159,8 @@ def timer_freq(cfg, t, f, high=False):
         return clk / (2 * max(1, c["period"]))
     if t.startswith("tcf") and c["mode"] == "frq":   # WO0 toggles at each match
         return clk / (2 * (c["period"] + 1))
+    if tcf_nco(cfg, t):                         # CNT += CMP per clock, out at the overflow
+        return clk * c["period"] / 2 ** (NCO_BITS + (c["mode"] == "ncofdc"))
     if high:                                    # TCA split mode: the high byte timer
         return clk / (c["hperiod"] + 1)
     return clk / (c["period"] + 1)
@@ -1122,6 +1184,12 @@ def fit_timer(cfg, t, f, hz):
         src = f
     for div, o in opts:
         clk = src / div
+        if tcf_nco(cfg, t):                     # the finest steps: the fastest clock
+            inc = round(hz * 2 ** (NCO_BITS + (c["mode"] == "ncofdc")) / clk)
+            if 1 <= inc <= 0xFFFFFF and hz <= clk / 2:
+                c["presc"], c["period"] = o, inc
+                return timer_freq(cfg, t, f)
+            continue
         if t.startswith(("tca", "tce")) and c["mode"] == "pwm_dual":
             top = round(clk / (2 * hz))
         elif t.startswith("tcf") and c["mode"] == "frq":
@@ -1160,6 +1228,9 @@ def timer_modes(t):
                 ("timer", "Timer (normal, TOP = PER)"))
     if t.startswith("tcf"):
         return (("frq", "Frequency: WO0 toggles at CMP (24 bit)"),
+                ("pwm8", "8 bit PWM: WO0 and WO1 (period CMP2, duty CMP0 / CMP1)"),
+                ("ncopf", "NCO, pulses: WO0 pulses at f x CMP / 2^24"),
+                ("ncofdc", "NCO, 50 % duty: WO0 at f x CMP / 2^25"),
                 ("timer", "Periodic interrupt (24 bit, TOP = CMP)"))
     if t.startswith("tca"):
         return (("pwm", "PWM, single slope (TOP = PER)"),
@@ -1220,7 +1291,7 @@ OP_POS = (("inp", "INP pin"), ("dac", "DAC output"), ("vdddiv2", "VDD / 2"),
 CCL_FILTERS = (("DISABLE", "None"), ("SYNCH", "Synchronizer (2 clocks)"),
                ("FILTER", "Filter (4 clocks)"))
 CCL_CLOCKS = (("CLKPER", "System clock"), ("IN2", "Input 2"), ("OSCHF", "OSCHF"),
-              ("OSC32K", "32.768 kHz oscillator"), ("OSC1K", "1.024 kHz"))
+              ("OSC32K", "32.768 kHz oscillator"), ("OSC1K", "1.024 kHz"), ("PLL", "PLL"))
 
 
 def ccl_clocks(cfg_or_target):
@@ -1254,6 +1325,46 @@ def ccl_sources(target, n, lut):
 
 # ── checks ───────────────────────────────────────────────────────────────────
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _check_usb(cfg):
+    out = []
+    u = cfg["usb"]
+    if u["on"] and not has(cfg, "usb"):
+        out.append(("error", f"USB: the {device_name(cfg)} has no USB."))
+        return out
+    if not used(cfg, "usb"):
+        return out
+    s = cfg["system"]
+    for k in ("manufacturer", "product", "serial"):
+        v = str(u[k])
+        if (not v and k != "serial") or len(v) > 60 or \
+                any(not 32 <= ord(ch) < 127 for ch in v):
+            out.append(("error", f"USB: the {k} name must be " +
+                        ("0" if k == "serial" else "1") + " to 60 plain characters (ASCII)."))
+    if not (0 <= int(u["vid"]) <= 0xFFFF and 0 <= int(u["pid"]) <= 0xFFFF):
+        out.append(("error", "USB: vendor and product ID are 16-bit numbers."))
+    if not 2 <= int(u["power_ma"]) <= 500:
+        out.append(("error", "USB: the current from the bus is 2 .. 500 mA."))
+    if u["sof_tune"] and s["autotune"]:
+        out.append(("error", "USB: the OSCHF can be tuned to the USB frames or to the 32.768 "
+                    "kHz crystal, not both."))
+    if not u["sof_tune"] and not s["autotune"]:
+        out.append(("warning", "USB: full speed needs a clock within 0.25 %; the untuned "
+                    "OSCHF is not that exact. Tune it to the USB frames (SOF)."))
+    if u["vusb"] == "vdd" and int(s["vdd_mv"]) > 3600:
+        out.append(("error", f"USB: VUSB at VDD ({s['vdd_mv']} mV) is above 3.6 V; with 5 V "
+                    "the USB regulator makes VUSB."))
+    if u["vusb"] == "reg" and int(s["vdd_mv"]) < 3300:
+        out.append(("warning", f"USB: with VDD {s['vdd_mv']} mV the regulator cannot make "
+                    "3.3 V at VUSB; connect VUSB to a 3.3 V VDD instead."))
+    if (int(u["vid"]), int(u["pid"])) == (USB_TEST_VID, USB_TEST_PID):
+        out.append(("warning", "USB: 0x1209 / 0x0001 is a test ID of pid.codes; a product "
+                    "needs its own vendor and product ID."))
+    if not s["sei"]:
+        out.append(("warning", "USB works with interrupts: switch them on (sei()) after "
+                    "system_init()."))
+    return out
 
 
 def check(cfg, f_cpu=None):
@@ -1303,6 +1414,18 @@ def check(cfg, f_cpu=None):
                         "function."))
     if s["autotune"] and s["clock"] != "oschf":
         out.append(("warning", "Auto-tune works on the OSCHF only."))
+    users = pll_users(cfg)
+    if users:
+        k = cfg["pll"]
+        if int(k["mul"]) not in PLL_MULS or int(k["srcdiv"]) not in PLL_SRCDIVS or \
+                int(k["div"]) not in (1, 2) or k["src"] not in dict(PLL_SOURCES):
+            out.append(("error", "PLL: a setting this chip does not have."))
+        if k["src"] == "extclk" and ("extclk" not in cp or pins[cp["extclk"]]["func"] !=
+                                     "extclk"):
+            out.append(("error", "PLL: its source EXTCLK needs the EXTCLK pin."))
+    elif any(has(cfg, lt) and used(cfg, lt) and cfg[lt]["clock"] == "PLL" for lt in LUTS):
+        out.append(("error", f"CCL: the {device_name(cfg)} has no PLL."))
+    out += _check_usb(cfg)
     rp = reset_pad(tg)
     if rp and pins[rp]["func"] == "gpio_in":
         out.append(("warning", f"{rp} as GPIO needs the fuse SYSCFG0.RSTPINCFG = GPIO; it "
@@ -1329,8 +1452,10 @@ def check(cfg, f_cpu=None):
             stdio.append(U)
             if f"{u}_txd" not in fs:
                 out.append(("warning", f"{U}: printf() needs TX ({func_pin(cfg, u + '_txd')})."))
+    if used(cfg, "usb") and cfg["usb"]["stdio"]:
+        stdio.append("USB")
     if len(stdio) > 1:
-        out.append(("error", f"printf() / scanf(): only one USART ({', '.join(stdio)})."))
+        out.append(("error", f"printf() / scanf(): only one of {', '.join(stdio)}."))
     for sp in SPIS:
         if not used(cfg, sp):
             continue
@@ -1382,9 +1507,20 @@ def check(cfg, f_cpu=None):
                 if not 0 <= int(c[k]) <= 255:
                     out.append(("error", f"{T}: the dead time is 0 .. 255 clocks."))
         if t.startswith("tcf"):
-            if f"{t}_wo1" in funcs_of(cfg, t):
-                out.append(("error", f"{T}: WO1 (the NCO and 8 bit PWM modes) is not "
-                            "generated; use WO0."))
+            fs = funcs_of(cfg, t)
+            if f"{t}_wo1" in fs and c["mode"] != "pwm8":
+                out.append(("error", f"{T}: WO1 is an output of the 8 bit PWM mode only."))
+            if c["mode"] == "timer" and fs:
+                out.append(("warning", f"{T}: the periodic interrupt mode drives no "
+                            "output pin."))
+            if c["clock"] == "pll" and not has_pll(cfg):
+                out.append(("error", f"{T}: the {device_name(cfg)} has no PLL."))
+            if c["clock"] not in dict(tcf_clocks(cfg)):
+                out.append(("error", f"{T}: the {device_name(cfg)}'s TCF has no clock "
+                            f"{c['clock']}."))
+            if tcf_nco(cfg, t) and not 1 <= int(c["period"]) <= 0xFFFFFF:
+                out.append(("error", f"{T}: the NCO increment (CMP) is 1 .. 16777215."))
+
             if c["clock"] == "oschf" and s["clock"] != "oschf":
                 out.append(("warning", f"{T}: the OSCHF runs for {T} at "
                             f"{fmt_hz(s['oschf'])}."))
@@ -1603,14 +1739,19 @@ class _Gen:
                    "    _PROTECTED_WRITE(CLKCTRL.XOSC32KCTRLA, CLKCTRL_CSUT_1K_gc | "
                    "CLKCTRL_ENABLE_bm);"]
         tcd_oschf = any(has(c, t) and used(c, t) and c[t]["clock"] == "oschf" for t in TCDS)
-        if (src == "oschf" or tcd_oschf) and (feat(c, "frqsel") or s["autotune"]):
+        sof = used(c, "usb") and c["usb"]["sof_tune"]
+        if (src == "oschf" or tcd_oschf or used(c, "usb")) and \
+                (feat(c, "frqsel") or s["autotune"]):
             fr = s["oschf"] // 1_000_000
             at = {"bm": "CLKCTRL_AUTOTUNE_bm", "32K": "CLKCTRL_AUTOTUNE_32K_gc",
                   "XOSC32K": "CLKCTRL_AUTOTUNE_XOSC32K_gc"}.get(feat(c, "autotune"))
+            if sof:
+                at = "CLKCTRL_AUTOTUNE_SOF_gc"
             bits = ([f"CLKCTRL_FRQSEL_{fr}M_gc"] if feat(c, "frqsel") else []) + \
-                ([at] if s["autotune"] and at else [])
-            cc += [f"    /* OSCHF at {fr} MHz" + (", tuned to the 32.768 kHz crystal"
-                                                   if s["autotune"] else "") + " */",
+                ([at] if (s["autotune"] or sof) and at else [])
+            cc += [f"    /* OSCHF at {fr} MHz" + (
+                ", tuned to the USB frames (SOF, 1 kHz from the host)" if sof else
+                ", tuned to the 32.768 kHz crystal" if s["autotune"] else "") + " */",
                    f"    _PROTECTED_WRITE(CLKCTRL.OSCHFCTRLA, {' | '.join(bits)});"]
         if src == "xoschf":
             hz = s["xtal_hz"]
@@ -1623,6 +1764,16 @@ class _Gen:
             cc += [f"    /* an external clock ({fmt_hz(s['extclk_hz'])}) at EXTCLK */",
                    "    _PROTECTED_WRITE(CLKCTRL.XOSCHFCTRLA, CLKCTRL_SELHF_bm | "
                    "CLKCTRL_ENABLE_bm);"]
+        if pll_users(c):
+            k = c["pll"]
+            mul, div, sd = int(k["mul"]), int(k["div"]), int(k["srcdiv"])
+            cc += [f"    /* the PLL for {', '.join(pll_users(c))}: {k['src'].upper()}" +
+                   (f" / {sd}" if sd > 1 else "") + f" x {mul}" +
+                   (f" / {div}" if div > 1 else "") + f" = {fmt_hz(pll_hz(c))} */",
+                   "    _PROTECTED_WRITE(CLKCTRL.PLLCTRLB, " +
+                   ("CLKCTRL_CLKDIV_DIV2_gc" if div == 2 else "CLKCTRL_CLKDIV_NONE_gc") + ");",
+                   f"    _PROTECTED_WRITE(CLKCTRL.PLLCTRLA, CLKCTRL_MULFAC_{mul}X_gc | "
+                   f"CLKCTRL_SOURCEDIV_DIV{sd}_gc | CLKCTRL_SOURCE_{k['src'].upper()}_gc);"]
         sel = {"oschf": "OSCHF", "xoschf": "EXTCLK", "extclk": "EXTCLK", "osc32k": "OSC32K",
                "xosc32k": "XOSC32K"}[src]
         a = [f"CLKCTRL_CLKSEL_{sel}_gc"] + (["CLKCTRL_CLKOUT_bm"] if s["clkout"] else [])
@@ -1945,11 +2096,19 @@ class _Gen:
                       "(uint8_t)~TCE_ENABLE_bm; }", ""]
                 cc += self._tce(t, k)
             elif t.startswith("tcf"):
-                h += [f"void {t}_init(void);",
-                      "/* the compare value (24 bit): " + (
-                          "WO0 toggles at it" if k["mode"] == "frq" else "the period") + " */",
-                      f"void {t}_set_compare(uint32_t value);",
-                      f"void {t}_start(void);", f"void {t}_stop(void);", ""]
+                h += [f"void {t}_init(void);"]
+                if k["mode"] == "pwm8":
+                    h += ["/* WO0 (ch 0) or WO1 (ch 1): compare 0 .. period (CMP2) or "
+                          "percent */",
+                          f"void {t}_set_compare(uint8_t ch, uint8_t value);",
+                          f"void {t}_set_duty(uint8_t ch, uint8_t percent);"]
+                else:
+                    h += ["/* the compare value (24 bit): " + {
+                        "frq": "WO0 toggles at it", "timer": "the period",
+                        "ncopf": "the NCO increment", "ncofdc": "the NCO increment"}[
+                            k["mode"]] + " */",
+                        f"void {t}_set_compare(uint32_t value);"]
+                h += [f"void {t}_start(void);", f"void {t}_stop(void);", ""]
                 cc += self._tcf(t, k)
             elif t.startswith("tca") and k["mode"] == "split":
                 h += [f"void {t}_init(void);",
@@ -2125,34 +2284,66 @@ class _Gen:
         return cc
 
     def _tcf(self, t, k):
+        """TCF0 of the AVR EB. Frequency and timer from CMP (24 bit); 8 bit PWM: duty of WO0
+        in CMP0, of WO1 in CMP1, the period in CMP2; NCO: CNT += CMP each clock, WO0 at the
+        overflow of the 24 bit CNT (a pulse of WGPULSE clocks or a 50 % square)."""
         c = self.c
         T = t.upper()
         fs = funcs_of(c, t)
-        wo0 = f"{t}_wo0" in fs and k["mode"] == "frq"
+        mode = k["mode"]
+        outs = [f for f in (f"{t}_wo0", f"{t}_wo1") if f in fs and mode != "timer" and
+                (mode == "pwm8" or f.endswith("wo0"))]
         hz = timer_freq(c, t, self.f)
-        clk = {"clkper": "CLKPER", "oschf": "OSCHF", "osc32k": "OSC32K"}[k["clock"]]
+        clk = k["clock"].upper()
+        wg = {"frq": "FRQ", "timer": "FRQ", "pwm8": "PWM8", "ncopf": "NCOPF",
+              "ncofdc": "NCOFDC"}[mode]
         cc = [f"void {t}_init(void)", "{"] + _route_lines(c, T) + \
-            (_dirset([fs[f"{t}_wo0"]]) if wo0 else []) + \
-            [f"    {T}.CTRLB = TCF_WGMODE_FRQ_gc | TCF_CLKSEL_{clk}_gc;",
-             f"    {T}.CMP = {int(k['period'])}UL;   /* " +
-             (f"WO0 {fmt_hz(hz)}" if k["mode"] == "frq" else fmt_hz(hz)) + " */"]
-        if wo0:
-            cc.append(f"    {T}.CTRLC = TCF_WO0EN_bm;")
+            _dirset([fs[f] for f in outs]) + \
+            [f"    {T}.CTRLB = TCF_WGMODE_{wg}_gc | TCF_CLKSEL_{clk}_gc;"]
+        top = int(k["period"])
+        if mode == "pwm8":
+            d = [min(top + 1, round(int(x) * (top + 1) / 100)) for x in k["duty"]]
+            d = [min(255, x) for x in d]
+            cc.append(f"    {T}.CMP = ((uint32_t){top} << 16) | ((uint32_t){d[1]} << 8) | "
+                      f"{d[0]};   /* period {top + 1} steps: {fmt_hz(hz)}, WO0 "
+                      f"{k['duty'][0]} %, WO1 {k['duty'][1]} % */")
+        elif mode in ("ncopf", "ncofdc"):
+            cc.append(f"    {T}.CMP = {top}UL;   /* NCO increment: WO0 {fmt_hz(hz)} */")
+        else:
+            cc.append(f"    {T}.CMP = {top}UL;   /* " +
+                      (f"WO0 {fmt_hz(hz)}" if mode == "frq" else fmt_hz(hz)) + " */")
+        en = [f"TCF_WO{f[-1]}EN_bm" for f in outs]
+        if mode == "ncopf" and outs:
+            en.append(f"TCF_WGPULSE_CLK{int(k['pulse'])}_gc")
+        if en:
+            cc.append(f"    {T}.CTRLC = {' | '.join(en)};")
+        flag = "TCF_CMP0_bm" if mode in ("frq", "timer") else "TCF_OVF_bm"
         if k["irq"]:
-            cc.append(f"    {T}.INTCTRL = TCF_CMP0_bm;")
+            cc.append(f"    {T}.INTCTRL = {flag};")
         cc += [f"    while ({T}.STATUS & TCF_CTRLABUSY_bm)   /* its own clock domain */",
                "        ;",
                f"    {T}.CTRLA = TCF_PRESC_DIV{k['presc']}_gc | TCF_ENABLE_bm;"] + \
-            _ub(f"{t}_init") + ["}", "",
-               f"void {t}_set_compare(uint32_t value)", "{",
-               f"    while ({T}.STATUS & TCF_CMP0BUSY_bm)", "        ;",
-               f"    {T}.CMP = value;", "}", "",
-               f"void {t}_start(void)", "{", f"    while ({T}.STATUS & TCF_CTRLABUSY_bm)",
+            _ub(f"{t}_init") + ["}", ""]
+        if mode == "pwm8":
+            cc += [f"void {t}_set_compare(uint8_t ch, uint8_t value)", "{",
+                   "    if (ch == 0) {", f"        while ({T}.STATUS & TCF_CMP0BUSY_bm)",
+                   "            ;", f"        {T}.CMP0 = value;", "    } else {",
+                   f"        while ({T}.STATUS & TCF_CMP1BUSY_bm)", "            ;",
+                   f"        {T}.CMP1 = value;", "    }", "}", "",
+                   f"void {t}_set_duty(uint8_t ch, uint8_t percent)", "{",
+                   "    uint16_t v;", "    if (percent > 100)", "        percent = 100;",
+                   f"    v = (uint16_t)(((uint32_t)percent * {top + 1}U + 50) / 100);",
+                   f"    {t}_set_compare(ch, v > 255 ? 255 : (uint8_t)v);", "}", ""]
+        else:
+            cc += [f"void {t}_set_compare(uint32_t value)", "{",
+                   f"    while ({T}.STATUS & TCF_CMP0BUSY_bm)", "        ;",
+                   f"    {T}.CMP = value;", "}", ""]
+        cc += [f"void {t}_start(void)", "{", f"    while ({T}.STATUS & TCF_CTRLABUSY_bm)",
                "        ;", f"    {T}.CTRLA |= TCF_ENABLE_bm;", "}", "",
                f"void {t}_stop(void)", "{", f"    while ({T}.STATUS & TCF_CTRLABUSY_bm)",
                "        ;", f"    {T}.CTRLA &= (uint8_t)~TCF_ENABLE_bm;", "}", ""]
         if k["irq"]:
-            cc += [f"ISR({T}_INT_vect)", "{", f"    {T}.INTFLAGS = TCF_CMP0_bm;"] + \
+            cc += [f"ISR({T}_INT_vect)", "{", f"    {T}.INTFLAGS = {flag};"] + \
                 _ub(f"{t}_period") + ["}", ""]
         return cc
 
@@ -2573,15 +2764,605 @@ class _Gen:
         cc += _ub("init") + ["}", ""] + _ub("functions", "") + [""]
         return hdr, "\n".join(cc)
 
+    # ── USB (AVR DU): a serial port, CDC ACM ──
+    def _usb_descriptors(self):
+        u = self.c["usb"]
+        vid, pid = int(u["vid"]), int(u["pid"])
+        ser = str(u["serial"])
+
+        def hx(bs):
+            return ", ".join(f"0x{b:02X}" for b in bs)
+
+        def string(txt):
+            b = [2 + 2 * len(txt), 3]
+            for ch in txt:
+                b += [ord(ch), 0]
+            return b
+
+        def rows(name, bs, note):
+            return [f"/* {note} */", f"static const uint8_t {name}[{len(bs)}] = {{"] + \
+                [f"    {hx(bs[i:i + 12])}," for i in range(0, len(bs), 12)] + ["};"]
+        dev = [18, 1, 0x00, 0x02, 0xEF, 0x02, 0x01, 64, vid & 0xFF, vid >> 8, pid & 0xFF,
+               pid >> 8, 0x00, 0x01, 1, 2, 3 if ser else 0, 1]
+        ma = max(2, min(500, int(u["power_ma"])))
+        cfg = [9, 2, 75, 0, 2, 1, 0, 0x80, ma // 2,             # 2 interfaces, bus powered
+               8, 11, 0, 2, 2, 2, 1, 0,                         # interface association
+               9, 4, 0, 0, 1, 2, 2, 1, 0,                       # 0: communication (ACM)
+               5, 0x24, 0x00, 0x10, 0x01,                       # header, CDC 1.10
+               5, 0x24, 0x01, 0x01, 1,                          # call management
+               4, 0x24, 0x02, 0x06,                             # ACM: line coding, break
+               5, 0x24, 0x06, 0, 1,                             # union: 0 controls 1
+               7, 5, 0x81, 0x03, 16, 0, 64,                     # EP1 IN interrupt
+               9, 4, 1, 0, 2, 0x0A, 0, 0, 0,                    # 1: data
+               7, 5, 0x02, 0x02, 64, 0, 0,                      # EP2 OUT bulk
+               7, 5, 0x83, 0x02, 64, 0, 0]                      # EP3 IN bulk
+        assert len(cfg) == 75
+        out = [f"#define USB_VID 0x{vid:04X}", f"#define USB_PID 0x{pid:04X}", ""] + \
+            rows("usb_dev_desc", dev, "device: USB 2.0, interface association, 64 byte EP0") + \
+            [""] + rows("usb_cfg_desc", cfg, f"configuration: CDC ACM, {ma} mA") + [""] + \
+            rows("usb_str0", [4, 3, 0x09, 0x04], "languages: English (US)") + \
+            rows("usb_str1", string(str(u["manufacturer"])), f'"{u["manufacturer"]}"') + \
+            rows("usb_str2", string(str(u["product"])), f'"{u["product"]}"')
+        if ser:
+            out += rows("usb_str3", string(ser), f'serial number "{ser}"')
+        out += ["", "/* GET_DESCRIPTOR: wValue (type << 8 | index) -> the bytes */",
+                "static const struct {", "    uint16_t value;", "    const uint8_t *addr;",
+                "    uint8_t length;", "} usb_desc_list[] = {",
+                "    { 0x0100, usb_dev_desc, sizeof(usb_dev_desc) },",
+                "    { 0x0200, usb_cfg_desc, sizeof(usb_cfg_desc) },",
+                "    { 0x0300, usb_str0, sizeof(usb_str0) },",
+                "    { 0x0301, usb_str1, sizeof(usb_str1) },",
+                "    { 0x0302, usb_str2, sizeof(usb_str2) },"] + \
+            (["    { 0x0303, usb_str3, sizeof(usb_str3) },"] if ser else []) + \
+            ["};", "#define USB_DESC_COUNT (sizeof(usb_desc_list) / sizeof(usb_desc_list[0]))",
+             ""]
+        return out
+
+    def usb(self):
+        """usb.c / usb.h: the AVR DU's USB device as a serial port (CDC ACM): endpoint 0
+        control, 1 interrupt IN, 2 bulk OUT, 3 bulk IN. The endpoint table lives in RAM
+        (USB0.EPPTR); a buffer belongs to the USB while its BUSNAK is clear, the CPU sets
+        and clears the status bits through USB0.STATUS[n] (the USB's own read-modify-write).
+        The SOF interrupt (1 ms) sends a part-filled packet and times out a host that does
+        not read."""
+        c = self.c
+        u = c["usb"]
+        stdio = bool(u["stdio"])
+        what = (f"USB serial port (CDC ACM), VID 0x{int(u['vid']):04X} PID "
+                f"0x{int(u['pid']):04X}")
+        h = ["void usb_init(void);",
+             "/* 1 when the host has configured the device (enumeration is done) */",
+             "uint8_t usb_configured(void);",
+             "/* 1 while a terminal has the port open (DTR set by the host) */",
+             "uint8_t usb_dtr(void);",
+             "/* the baud rate the terminal set (USB itself does not use it) */",
+             "uint32_t usb_baud(void);", "",
+             "/* bytes that wait to be read (those of the current USB packet) */",
+             "uint8_t usb_available(void);",
+             "/* the next received byte or -1 when there is none */", "int usb_read(void);",
+             "/* waits for the next byte */", "uint8_t usb_getc(void);", "",
+             "/* the bytes go out in USB packets: when 64 are together, 3 ms after the last",
+             "   one, or at usb_flush(); a host that does not read makes them get lost after",
+             "   50 ms (with interrupts on) */",
+             "void usb_putc(char c);", "void usb_puts(const char *s);",
+             "void usb_write(const uint8_t *data, uint16_t len);", "void usb_flush(void);"]
+        hdr = _header("usb.h", what, h)
+        reg = u["vusb"] == "reg"
+        cc = _head("usb.c", what, ["Endpoints: 0 control, 1 interrupt IN (notifications), "
+                                   "2 bulk OUT, 3 bulk IN.",
+                                   "VUSB: " + ("the USB regulator (VDD 5 V)." if reg else
+                                               "connected to the 3.3 V VDD.")]) + \
+            ["#include <avr/io.h>", "#include <avr/interrupt.h>", "#include <string.h>"] + \
+            (["#include <stdio.h>"] if stdio else []) + ['#include "usb.h"', ""] + \
+            _ub("includes", "") + [""] + self._usb_descriptors()
+        body = USB_C.replace("$VREG", "    SYSCFG.VUSBCTRL = SYSCFG_USBVREG_ENABLE_gc;   /* VDD "
+                             "5 V: the regulator makes the 3.3 V at VUSB */" if reg else
+                             "    SYSCFG.VUSBCTRL = SYSCFG_USBVREG_DISABLE_gc;  /* VUSB is "
+                             "connected to the 3.3 V VDD */")
+        body = body.replace("$STDIO\n", "    stdout = stdin = &usb_stream;\n" if stdio else "")
+        lines = body.split("\n")
+        if stdio:
+            at = lines.index("void usb_init(void)")
+            lines[at:at] = ["static int usb_stdio_put(char ch, FILE *stream)", "{",
+                            "    (void)stream;", "    if (ch == '\\n')",
+                            "        usb_putc('\\r');", "    usb_putc(ch);", "    return 0;",
+                            "}", "", "static int usb_stdio_get(FILE *stream)", "{",
+                            "    (void)stream;", "    return usb_getc();", "}", "",
+                            "static FILE usb_stream = FDEV_SETUP_STREAM(usb_stdio_put, "
+                            "usb_stdio_get, _FDEV_SETUP_RW);", ""]
+        out = []
+        for ln in lines:                       # the user code sections
+            m = re.fullmatch(r"( *)\$UB\((\w+)\)", ln)
+            out += _ub(m.group(2), m.group(1)) if m else [ln]
+        cc += out + _ub("functions", "") + [""]
+        return hdr, "\n".join(cc)
+
     # ── main.c ──
     def main(self, mods):
         m = _head("main.c", f"{self.dev}") + ["#include <avr/io.h>"] + \
             (["#include <stdio.h>"] if any(self.c[u]["stdio"] for u in USARTS
-                                           if u in mods) else []) + \
+                                           if u in mods) or
+             ("usb" in mods and self.c["usb"]["stdio"]) else []) + \
             ['#include "system.h"'] + [f'#include "{x}.h"' for x in mods] + [""] + \
             _ub("includes", "") + ["", "int main(void)", "{", "    system_init();"] + \
             _ub("init") + ["", "    for (;;) {"] + _ub("loop", "        ") + ["    }", "}", ""]
         return "\n".join(m)
+
+
+USB_C = r"""#define EP0_SIZE      64
+#define ACM_EP        1
+#define RX_EP         2
+#define TX_EP         3
+#define DATA_SIZE     64
+#define TX_TIMEOUT_MS 50   /* a host that does not read: bytes get lost */
+#define TX_FLUSH_MS   3    /* a part-filled packet goes out after this */
+
+/* standard and CDC requests */
+#define GET_STATUS                 0
+#define CLEAR_FEATURE              1
+#define SET_FEATURE                3
+#define SET_ADDRESS                5
+#define GET_DESCRIPTOR             6
+#define GET_CONFIGURATION          8
+#define SET_CONFIGURATION          9
+#define GET_INTERFACE              10
+#define SET_INTERFACE              11
+#define CDC_SET_LINE_CODING        0x20
+#define CDC_GET_LINE_CODING        0x21
+#define CDC_SET_CONTROL_LINE_STATE 0x22
+#define CDC_SEND_BREAK             0x23
+
+#define EP_CONTROL (USB_TYPE_CONTROL_gc | USB_BUFSIZE_DEFAULT_BUF64_gc)
+
+/* the endpoint table: OUT and IN of the endpoints 0 .. 3 (USB0.EPPTR points to it) */
+static USB_EP_PAIR_t usb_ep[TX_EP + 1] __attribute__((aligned(2)));
+static uint8_t usb_ep0_out[EP0_SIZE], usb_ep0_in[EP0_SIZE];
+static uint8_t usb_acm_buf[16];             /* the notification endpoint: never sends */
+static uint8_t usb_rx_buf[DATA_SIZE];
+static uint8_t usb_tx_buf[2][DATA_SIZE];    /* one is filled while the other goes out */
+
+static volatile uint8_t usb_config, usb_line_state;
+static volatile uint8_t usb_ms;             /* counts the 1 ms frames (SOF) */
+static uint8_t usb_line_coding[7] = { 0x00, 0xC2, 0x01, 0x00, 0, 0, 8 };   /* 115200 8N1 */
+static volatile uint8_t usb_rx_len, usb_rx_pos, usb_rx_armed;
+static volatile uint8_t usb_tx_bank, usb_tx_len, usb_tx_last, usb_tx_flush, usb_tx_timed_out;
+
+/* control transfers on endpoint 0 */
+enum { EP0_IDLE, EP0_DATA_IN, EP0_STATUS_IN, EP0_ADDRESS, EP0_LINE_CODING };
+static const uint8_t *usb_ep0_ptr;
+static uint8_t usb_ep0_left, usb_ep0_zlp, usb_ep0_state, usb_new_addr;
+
+/* the status bits in the table: set and cleared by the USB module itself */
+static void ep_out_clr(uint8_t ep, uint8_t bits)
+{
+    while (USB0.INTFLAGSB & USB_RMWBUSY_bm)
+        ;
+    USB0.STATUS[ep].OUTCLR = bits;
+    while (USB0.INTFLAGSB & USB_RMWBUSY_bm)
+        ;
+}
+
+static void ep_out_set(uint8_t ep, uint8_t bits)
+{
+    while (USB0.INTFLAGSB & USB_RMWBUSY_bm)
+        ;
+    USB0.STATUS[ep].OUTSET = bits;
+    while (USB0.INTFLAGSB & USB_RMWBUSY_bm)
+        ;
+}
+
+static void ep_in_clr(uint8_t ep, uint8_t bits)
+{
+    while (USB0.INTFLAGSB & USB_RMWBUSY_bm)
+        ;
+    USB0.STATUS[ep].INCLR = bits;
+    while (USB0.INTFLAGSB & USB_RMWBUSY_bm)
+        ;
+}
+
+static void ep_in_set(uint8_t ep, uint8_t bits)
+{
+    while (USB0.INTFLAGSB & USB_RMWBUSY_bm)
+        ;
+    USB0.STATUS[ep].INSET = bits;
+    while (USB0.INTFLAGSB & USB_RMWBUSY_bm)
+        ;
+}
+
+/* endpoint 0 */
+static void usb_ep0_send(uint8_t n)
+{
+    usb_ep[0].IN.CNT = n;
+    ep_in_clr(0, USB_TRNCOMPL_bm | USB_BUSNAK_bm);   /* the packet belongs to the USB */
+}
+
+static void usb_ep0_arm_out(void)
+{
+    usb_ep[0].OUT.CNT = 0;
+    ep_out_clr(0, USB_TRNCOMPL_bm | USB_BUSNAK_bm);  /* ready for the next OUT */
+}
+
+static void usb_ep0_next(void)              /* the next packet of the data stage */
+{
+    uint8_t n = usb_ep0_left > EP0_SIZE ? EP0_SIZE : usb_ep0_left;
+    if (usb_ep0_ptr != usb_ep0_in)          /* a descriptor; small replies are there */
+        memcpy(usb_ep0_in, usb_ep0_ptr, n);
+    usb_ep0_ptr += n;
+    usb_ep0_left -= n;
+    if (n < EP0_SIZE)
+        usb_ep0_zlp = 0;                    /* a short packet ends the data stage */
+    usb_ep0_send(n);
+}
+
+static void usb_ep0_reply(const uint8_t *data, uint16_t n, uint16_t length)
+{
+    if (n > length)
+        n = length;
+    usb_ep0_ptr = data;
+    usb_ep0_left = (uint8_t)n;
+    usb_ep0_zlp = n < length && (n % EP0_SIZE) == 0;
+    usb_ep0_state = EP0_DATA_IN;
+    usb_ep0_next();
+}
+
+static void usb_ep0_status(uint8_t state)   /* no data stage: a zero length packet */
+{
+    usb_ep0_state = state;
+    usb_ep0_send(0);
+}
+
+/* the data endpoints, after SET_CONFIGURATION */
+static void usb_rx_arm(void)
+{
+    usb_rx_len = usb_rx_pos = 0;
+    usb_ep[RX_EP].OUT.CNT = 0;
+    usb_rx_armed = 1;
+    ep_out_clr(RX_EP, USB_TRNCOMPL_bm | USB_BUSNAK_bm);
+}
+
+static void usb_endpoints(void)
+{
+    usb_ep[ACM_EP].IN.STATUS = USB_BUSNAK_bm;
+    usb_ep[ACM_EP].IN.CNT = 0;
+    usb_ep[ACM_EP].IN.DATAPTR = (uint16_t)usb_acm_buf;
+    usb_ep[ACM_EP].IN.CTRL = USB_TYPE_BULKINT_gc | USB_BUFSIZE_DEFAULT_BUF16_gc;
+    usb_ep[RX_EP].OUT.STATUS = USB_BUSNAK_bm;
+    usb_ep[RX_EP].OUT.DATAPTR = (uint16_t)usb_rx_buf;
+    usb_ep[RX_EP].OUT.CTRL = USB_TYPE_BULKINT_gc | USB_BUFSIZE_DEFAULT_BUF64_gc;
+    usb_ep[TX_EP].IN.STATUS = USB_BUSNAK_bm;
+    usb_ep[TX_EP].IN.CNT = 0;
+    usb_ep[TX_EP].IN.DATAPTR = (uint16_t)usb_tx_buf[0];
+    usb_ep[TX_EP].IN.CTRL = USB_TYPE_BULKINT_gc | USB_BUFSIZE_DEFAULT_BUF64_gc;
+    usb_tx_bank = usb_tx_len = usb_tx_last = usb_tx_flush = usb_tx_timed_out = 0;
+    usb_rx_arm();
+}
+
+static void usb_reset(void)                 /* at the start and at a bus reset */
+{
+    uint8_t i;
+    USB0.ADDR = 0;
+    usb_config = usb_line_state = 0;
+    usb_rx_len = usb_rx_pos = usb_rx_armed = 0;
+    usb_tx_len = usb_tx_last = usb_tx_flush = 0;
+    usb_ep0_state = EP0_IDLE;
+    for (i = 1; i <= TX_EP; i++) {
+        usb_ep[i].OUT.CTRL = USB_TYPE_DISABLE_gc;
+        usb_ep[i].IN.CTRL = USB_TYPE_DISABLE_gc;
+    }
+    usb_ep[0].OUT.STATUS = 0;               /* ready for the first SETUP */
+    usb_ep[0].OUT.CNT = 0;
+    usb_ep[0].OUT.DATAPTR = (uint16_t)usb_ep0_out;
+    usb_ep[0].OUT.CTRL = EP_CONTROL;
+    usb_ep[0].IN.STATUS = USB_BUSNAK_bm;    /* nothing to send */
+    usb_ep[0].IN.CNT = 0;
+    usb_ep[0].IN.DATAPTR = (uint16_t)usb_ep0_in;
+    usb_ep[0].IN.CTRL = EP_CONTROL;
+}
+
+static void usb_setup(void)
+{
+    uint8_t type = usb_ep0_out[0], request = usb_ep0_out[1], i;
+    uint16_t value = usb_ep0_out[2] | (uint16_t)usb_ep0_out[3] << 8;
+    uint16_t index = usb_ep0_out[4] | (uint16_t)usb_ep0_out[5] << 8;
+    uint16_t length = usb_ep0_out[6] | (uint16_t)usb_ep0_out[7] << 8;
+
+    /* a new control transfer: no stall, nothing pending; data and status start with DATA1 */
+    usb_ep[0].OUT.CTRL = EP_CONTROL;
+    usb_ep[0].IN.CTRL = EP_CONTROL;
+    ep_out_clr(0, USB_EPSETUP_bm | USB_TRNCOMPL_bm);
+    ep_out_set(0, USB_TOGGLE_bm);
+    ep_in_clr(0, USB_TRNCOMPL_bm);
+    ep_in_set(0, USB_BUSNAK_bm | USB_TOGGLE_bm);
+    usb_ep0_state = EP0_IDLE;
+    usb_ep0_arm_out();                      /* the status stage, a SET_LINE_CODING's data */
+
+    if (request == GET_DESCRIPTOR && type == 0x80) {
+        for (i = 0; i < USB_DESC_COUNT; i++) {
+            if (usb_desc_list[i].value == value) {
+                usb_ep0_reply(usb_desc_list[i].addr, usb_desc_list[i].length, length);
+                return;
+            }
+        }
+    } else if (request == SET_ADDRESS && type == 0x00) {
+        usb_new_addr = (uint8_t)(value & 0x7F); /* valid after the status stage */
+        usb_ep0_status(EP0_ADDRESS);
+        return;
+    } else if (request == SET_CONFIGURATION && type == 0x00) {
+        usb_config = (uint8_t)value;
+        if (usb_config)
+            usb_endpoints();
+        usb_ep0_status(EP0_STATUS_IN);
+        return;
+    } else if (request == GET_CONFIGURATION && type == 0x80) {
+        usb_ep0_in[0] = usb_config;
+        usb_ep0_reply(usb_ep0_in, 1, length);
+        return;
+    } else if (request == GET_STATUS && (type & 0x80)) {
+        usb_ep0_in[0] = usb_ep0_in[1] = 0;
+        usb_ep0_reply(usb_ep0_in, 2, length);
+        return;
+    } else if ((request == CLEAR_FEATURE || request == SET_FEATURE) && type == 0x02 &&
+               value == 0) {                /* endpoint halt */
+        i = (uint8_t)(index & 0x7F);
+        if (i >= 1 && i <= TX_EP) {
+            USB_EP_t *ep = (index & 0x80) ? &usb_ep[i].IN : &usb_ep[i].OUT;
+            if (request == SET_FEATURE) {
+                ep->CTRL |= USB_DOSTALL_bm;
+            } else {
+                ep->CTRL &= (uint8_t)~USB_DOSTALL_bm;
+                if (index & 0x80)
+                    ep_in_clr(i, USB_TOGGLE_bm);    /* DATA0 again */
+                else
+                    ep_out_clr(i, USB_TOGGLE_bm);
+            }
+            usb_ep0_status(EP0_STATUS_IN);
+            return;
+        }
+    } else if (request == SET_INTERFACE && type == 0x01) {
+        usb_ep0_status(EP0_STATUS_IN);
+        return;
+    } else if (request == GET_INTERFACE && type == 0x81) {
+        usb_ep0_in[0] = 0;
+        usb_ep0_reply(usb_ep0_in, 1, length);
+        return;
+    } else if (index == 0) {                /* the CDC interface */
+        if (request == CDC_GET_LINE_CODING && type == 0xA1) {
+            usb_ep0_reply(usb_line_coding, 7, length);
+            return;
+        }
+        if (request == CDC_SET_LINE_CODING && type == 0x21) {
+            usb_ep0_state = EP0_LINE_CODING;    /* the 7 bytes come with the next OUT */
+            return;
+        }
+        if (request == CDC_SET_CONTROL_LINE_STATE && type == 0x21) {
+            usb_line_state = (uint8_t)value;
+            usb_ep0_status(EP0_STATUS_IN);
+            return;
+        }
+        if (request == CDC_SEND_BREAK && type == 0x21) {
+            usb_ep0_status(EP0_STATUS_IN);
+            return;
+        }
+    }
+    usb_ep[0].OUT.CTRL = EP_CONTROL | USB_DOSTALL_bm;   /* not supported: stall */
+    usb_ep[0].IN.CTRL = EP_CONTROL | USB_DOSTALL_bm;
+}
+
+/* bulk IN: a packet of the bank goes out, the other bank is filled */
+static uint8_t usb_tx_free(void)
+{
+    return (usb_ep[TX_EP].IN.STATUS & USB_BUSNAK_bm) != 0;
+}
+
+static void usb_tx_send(void)               /* interrupts off, the endpoint free */
+{
+    usb_ep[TX_EP].IN.DATAPTR = (uint16_t)usb_tx_buf[usb_tx_bank];
+    usb_ep[TX_EP].IN.CNT = usb_tx_len;
+    usb_tx_last = usb_tx_len;
+    usb_tx_bank ^= 1;
+    usb_tx_len = 0;
+    /* after a full packet a zero length one ends the transfer, unless more follows */
+    usb_tx_flush = usb_tx_last == DATA_SIZE ? TX_FLUSH_MS : 0;
+    ep_in_clr(TX_EP, USB_TRNCOMPL_bm | USB_BUSNAK_bm);
+}
+
+/* bulk OUT: a received packet is read from the buffer, then the endpoint is armed again */
+static uint8_t usb_rx_check(void)           /* interrupts off */
+{
+    if (usb_rx_pos < usb_rx_len)
+        return 1;
+    if (!usb_rx_armed || !(usb_ep[RX_EP].OUT.STATUS & USB_BUSNAK_bm))
+        return 0;                           /* nothing came */
+    usb_rx_armed = 0;
+    usb_rx_len = (uint8_t)usb_ep[RX_EP].OUT.CNT;
+    usb_rx_pos = 0;
+    if (usb_rx_len == 0) {                  /* an empty packet */
+        usb_rx_arm();
+        return 0;
+    }
+    return 1;
+}
+
+ISR(USB0_BUSEVENT_vect)
+{
+    uint8_t f = USB0.INTFLAGSA;
+    USB0.INTFLAGSA = f;
+    if (f & USB_RESET_bm) {
+        usb_reset();
+        $UB(usb_reset)
+    }
+    if (f & USB_SOF_bm) {
+        usb_ms++;
+        if (usb_config && usb_tx_flush && --usb_tx_flush == 0) {
+            if (!usb_tx_free())
+                usb_tx_flush = 1;           /* at the next frame */
+            else if (usb_tx_len || usb_tx_last == DATA_SIZE)
+                usb_tx_send();
+        }
+    }
+    if (f & USB_SUSPEND_bm) {
+        $UB(usb_suspend)
+    }
+    if (f & USB_RESUME_bm) {
+        $UB(usb_resume)
+    }
+}
+
+ISR(USB0_TRNCOMPL_vect)
+{
+    USB0.INTFLAGSB = USB_SETUP_bm | USB_TRNCOMPL_bm;
+    if (usb_ep[0].OUT.STATUS & USB_EPSETUP_bm) {
+        usb_setup();
+        return;
+    }
+    if (usb_ep[0].IN.STATUS & USB_TRNCOMPL_bm) {
+        ep_in_clr(0, USB_TRNCOMPL_bm);
+        if (usb_ep0_state == EP0_ADDRESS) {
+            USB0.ADDR = usb_new_addr;
+            usb_ep0_state = EP0_IDLE;
+        } else if (usb_ep0_state == EP0_DATA_IN && (usb_ep0_left || usb_ep0_zlp)) {
+            usb_ep0_next();
+        } else {
+            usb_ep0_state = EP0_IDLE;
+        }
+    }
+    if (usb_ep[0].OUT.STATUS & USB_TRNCOMPL_bm) {
+        if (usb_ep0_state == EP0_LINE_CODING) {
+            memcpy(usb_line_coding, usb_ep0_out, 7);
+            usb_ep0_arm_out();
+            usb_ep0_status(EP0_STATUS_IN);
+        } else {                            /* a status stage */
+            usb_ep0_state = EP0_IDLE;
+            usb_ep0_arm_out();
+        }
+    }
+}
+
+void usb_init(void)
+{
+    uint16_t n = 0;
+$VREG
+    usb_reset();
+    USB0.EPPTR = (uint16_t)usb_ep;
+    USB0.INTCTRLA = USB_RESET_bm | USB_SOF_bm | USB_SUSPEND_bm | USB_RESUME_bm;
+    USB0.INTCTRLB = USB_SETUP_bm | USB_TRNCOMPL_bm;
+    USB0.CTRLA = USB_ENABLE_bm | TX_EP;     /* MAXEP: endpoints 0 .. 3 */
+    while (!(CLKCTRL.USBPLLSTATUS & CLKCTRL_PLLS_bm) && --n)
+        ;                                   /* the 48 MHz of the USB */
+    USB0.CTRLB = USB_ATTACH_bm;             /* the pull-up at DP: the host sees us */
+$STDIO
+    $UB(init)
+}
+
+uint8_t usb_configured(void)
+{
+    return usb_config;
+}
+
+uint8_t usb_dtr(void)
+{
+    return usb_config && (usb_line_state & 0x01);
+}
+
+uint32_t usb_baud(void)
+{
+    uint32_t b;
+    uint8_t sreg = SREG;
+    cli();
+    memcpy(&b, usb_line_coding, 4);         /* little endian, as the AVR */
+    SREG = sreg;
+    return b;
+}
+
+uint8_t usb_available(void)
+{
+    uint8_t n = 0, sreg = SREG;
+    cli();
+    if (usb_config && usb_rx_check())
+        n = (uint8_t)(usb_rx_len - usb_rx_pos);
+    SREG = sreg;
+    return n;
+}
+
+int usb_read(void)
+{
+    uint8_t c, sreg = SREG;
+    cli();
+    if (!usb_config || !usb_rx_check()) {
+        SREG = sreg;
+        return -1;
+    }
+    c = usb_rx_buf[usb_rx_pos++];
+    if (usb_rx_pos >= usb_rx_len)
+        usb_rx_arm();                       /* the packet is read: the next one */
+    SREG = sreg;
+    return c;
+}
+
+uint8_t usb_getc(void)
+{
+    int c;
+    while ((c = usb_read()) < 0)
+        ;
+    return (uint8_t)c;
+}
+
+void usb_putc(char c)
+{
+    uint8_t sreg = SREG, t;
+    if (!usb_config)
+        return;
+    cli();
+    if (usb_tx_len == DATA_SIZE) {          /* a full packet waits for the endpoint */
+        if (usb_tx_timed_out && !usb_tx_free()) {
+            SREG = sreg;                    /* the host still does not read */
+            return;
+        }
+        t = usb_ms;
+        while (!usb_tx_free()) {
+            SREG = sreg;
+            if ((uint8_t)(usb_ms - t) >= TX_TIMEOUT_MS || !usb_config) {
+                usb_tx_timed_out = 1;
+                return;
+            }
+            cli();
+        }
+        usb_tx_timed_out = 0;
+        usb_tx_send();
+    }
+    usb_tx_buf[usb_tx_bank][usb_tx_len++] = (uint8_t)c;
+    if (usb_tx_len == DATA_SIZE && usb_tx_free())
+        usb_tx_send();
+    else
+        usb_tx_flush = usb_tx_len == DATA_SIZE ? 1 : TX_FLUSH_MS;
+    SREG = sreg;
+}
+
+void usb_puts(const char *s)
+{
+    while (*s)
+        usb_putc(*s++);
+}
+
+void usb_write(const uint8_t *data, uint16_t len)
+{
+    while (len--)
+        usb_putc((char)*data++);
+}
+
+void usb_flush(void)
+{
+    uint8_t sreg = SREG;
+    cli();
+    if (usb_config && usb_tx_len) {
+        if (usb_tx_free())
+            usb_tx_send();
+        else
+            usb_tx_flush = 1;
+    }
+    SREG = sreg;
+}
+"""
 
 
 def generate(cfg, f_cpu=None, lang="c"):

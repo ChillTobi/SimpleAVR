@@ -525,6 +525,16 @@ TCB_DIV = {k: d for k, _, d in TCB_CLOCKS}
 # TCB modes with an event input (input capture, measurement, time-out, single shot)
 TCB_EV_MODES = ("capt", "frq", "pw", "frqpw", "timeout", "single")
 TCB_MEASURE = ("capt", "frq", "pw", "frqpw")
+WDT_WINDOWS = (("OFF", "Off"),) + tuple(
+    (k, f"Closed for {t}") for k, t in (("8CLK", "8 ms"), ("16CLK", "16 ms"), ("32CLK", "32 ms"),
+                                        ("64CLK", "64 ms"), ("128CLK", "0.128 s"),
+                                        ("256CLK", "0.256 s"), ("512CLK", "0.512 s"),
+                                        ("1KCLK", "1 s"), ("2KCLK", "2 s"), ("4KCLK", "4 s"),
+                                        ("8KCLK", "8 s")))
+VLM_LEVELS = (("OFF", "Off"), ("5ABOVE", "5 % above the BOD level"),
+              ("15ABOVE", "15 % above the BOD level"), ("25ABOVE", "25 % above the BOD level"))
+VLM_EDGES = (("FALLING", "The supply falls below it"), ("RISING", "The supply rises above it"),
+             ("BOTH", "Both"))
 SLEEP_MODES = (("idle", "Idle"), ("stdby", "Standby (peripherals with RUNSTDBY run)"),
                ("pdown", "Power-down"))
 # the event inputs of TCA / TCE: (EVACTA, EVACTB)
@@ -573,9 +583,56 @@ RTC_PERIODS = tuple((n, f"{n} cycles" + (f" ({n * 1000 / 32768:.4g} ms)" if n < 
                                                               16384, 32768))
 
 
+USART_MODES = (("async", "Asynchronous (UART)"),
+               ("rs485", "RS-485: XDIR drives the transceiver"),
+               ("onewire", "One-wire / half duplex on TXD (open drain, loop-back)"),
+               ("sync", "Synchronous host: clock at XCK"),
+               ("mspi", "SPI host (MSPI): SCK at XCK, MOSI at TXD, MISO at RXD"))
+AC_WIN_IRQS = (("none", "No interrupt"), ("INSIDE", "Comes inside"),
+               ("OUTSIDE", "Goes outside"), ("ABOVE", "Goes above"), ("BELOW", "Goes below"))
+RTC_PRESC = (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768)
+RTC_EVDIVS = (("OFF", "Off"),) + tuple((f"DIV{d}", f"32768 Hz / {d} ({32768 / d:g} Hz)")
+                                       for d in (4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048,
+                                                 4096, 8192, 16384, 32768))
+
+
 def _usart_defaults():
     return {"baud": 115200, "bits": 8, "parity": "none", "stop": 1, "clk2x": False,
-            "rx_irq": True, "rx_buf": 64, "stdio": False, "rx_pull": True}
+            "rx_irq": True, "rx_buf": 64, "stdio": False, "rx_pull": True, "mode": "async",
+            "spi_mode": 0, "order": "msb"}
+
+
+def ac_window_partner(cfg, a):
+    """The AC above ACn in a window (ACn+1), or None when the chip has no window there."""
+    b = f"ac{int(a[2]) + 1}"
+    if feat(cfg, "ac_int") != "AC_INTMODE_NORMAL_" or b not in ACS or not has(cfg, b):
+        return None
+    return b
+
+
+def ac_window_on(cfg, a):
+    b = ac_window_partner(cfg, a)
+    return bool(b and cfg[a]["window"] and used(cfg, a) and used(cfg, b))
+
+
+def rtc_evgen_used(cfg):
+    """AVR DU / EB: the PIT event outputs (RTC.PITEVGENCTRLA) that are set."""
+    return feat(cfg, "evgen") is not None and any(x != "OFF" for x in cfg["rtc"]["evgen"])
+
+
+def rtc_pit_events(cfg):
+    """An event channel takes a PIT generator (the PIT must run)."""
+    return any(g.startswith(("RTC_PIT", "RTC_EVGEN")) for _, g, _ in evsys_used(cfg))
+
+
+def usart_sync_baud(f, baud):
+    """Synchronous / MSPI: (BAUD register, real rate) or None; rate = f / (2 * (BAUD >> 6))."""
+    if baud <= 0:
+        return None
+    n = max(1, round(f / (2 * baud)))
+    if n > 1023:
+        return None
+    return n << 6, f / (2 * n)
 
 
 def _timer_defaults(t):
@@ -610,13 +667,18 @@ def default_config(target="da28", flash=128, s=False):
                    "xtal_hz": 16_000_000, "extclk_hz": 16_000_000, "pdiv": 1,
                    "f_cpu": 24_000_000, "wdt": "off", "wdt_period": "1KCLK",
                    "clkout": False, "unused": "disable", "sei": True, "main": True,
-                   "vdd_mv": 3300, "sleep": "idle"},
+                   "vdd_mv": 3300, "sleep": "idle", "reset_flags": False,
+                   "wdt_window": "OFF", "vlm": "OFF", "vlm_edge": "FALLING", "irq_hi": "",
+                   "irq_rr": False, "crc": False, "mvio_irq": False},
         "routes": {i.lower(): route_order(target, i)[0] for i in dd.ROUTES[target]},
         "adc": {"ref": "vdd", "aref_mv": 2500, "res": adc_bits(target)[0], "samplen": 0,
                 "accum": 1, "temp": False, "gain": 1, "start": "soft", "ev_ch": 0,
                 "ev_in": ""},
         "dac": {"ref": "vdd"},
-        "rtc": {"on": False, "clock": "osc32k", "period": 1024, "irq": True},
+        "nvm": {"on": False},
+        "rtc": {"on": False, "clock": "osc32k", "period": 1024, "irq": True, "pit": True,
+                "cnt": False, "presc": 32, "per": 1023, "cmp": 512, "ovf_irq": True,
+                "cmp_irq": False, "evgen": ["OFF", "OFF"]},
         "pll": {"src": "oschf", "srcdiv": 1, "mul": 8, "div": 2},   # AVR EB
         "usb": {"on": False, "stdio": False, "vid": USB_TEST_VID, "pid": USB_TEST_PID,
                 "manufacturer": "SimpleAVR", "product": "AVR DU serial", "serial": "",
@@ -629,14 +691,17 @@ def default_config(target="da28", flash=128, s=False):
         if i.startswith("usart"):
             cfg[i] = _usart_defaults()
         elif i.startswith("spi"):
-            cfg[i] = {"mode": 0, "order": "msb", "div": 4}
+            cfg[i] = {"mode": 0, "order": "msb", "div": 4, "role": "host", "reply": 0xFF,
+                      "rx_buf": 32}
         elif i.startswith("twi"):
-            cfg[i] = {"freq": 100_000, "pullup": False, "timeout": True}
+            cfg[i] = {"freq": 100_000, "pullup": False, "timeout": True, "role": "host",
+                      "address": 0x40, "regs": 16}
         elif i.startswith("tc"):
             cfg[i] = _timer_defaults(i)
         elif i.startswith("ac"):
             cfg[i] = {"on": False, "pos": "AINP0", "neg": "DACREF", "dacref_mv": 1024,
-                      "hyst": "NONE", "invert": False, "irq": "none"}
+                      "hyst": "NONE", "invert": False, "irq": "none", "window": False,
+                      "win_irq": "none"}
         elif i.startswith("zcd"):
             cfg[i] = {"on": False, "invert": False, "irq": "none"}
         elif i.startswith("lut"):
@@ -695,6 +760,7 @@ def load_config(path, target="da28", flash=128, s=False):
         x["users"] = (list(x["users"]) + ["OFF"] * 3)[:3]
     for lut in LUTS:
         cfg[lut]["in"] = (list(cfg[lut]["in"]) + ["MASK"] * 3)[:3]
+    cfg["rtc"]["evgen"] = (list(cfg["rtc"]["evgen"]) + ["OFF"] * 2)[:2]
     set_clock(cfg)
     return cfg
 
@@ -800,14 +866,14 @@ def modules(cfg, lang="c"):
             out.append(i)
     if any(used(cfg, t) for t in TIMERS + TCDS if has(cfg, t)):
         out.append("timer")
-    for m in ("adc", "dac", "rtc", "ac", "zcd", "ccl", "evsys", "opamp", "usb"):
+    for m in ("adc", "dac", "rtc", "ac", "zcd", "ccl", "evsys", "opamp", "usb", "nvm"):
         if used(cfg, m):
             out.append(m)
     return out
 
 
 MODULES = ("gpio",) + USARTS + SPIS + TWIS + ("timer", "adc", "dac", "rtc", "ac", "zcd", "ccl",
-                                              "evsys", "opamp", "usb")
+                                              "evsys", "opamp", "usb", "nvm")
 GROUPS = {"ac": ACS, "zcd": ZCDS, "ccl": LUTS, "opamp": OPS}
 
 
@@ -934,6 +1000,8 @@ def used(cfg, per):
             has(cfg, o) and cfg[o]["on"] and cfg[o]["pos"] == "dac" for o in OPS)
     if per == "rtc":
         return bool(cfg["rtc"]["on"])
+    if per == "nvm":
+        return bool(cfg["nvm"]["on"])
     if per == "usb":
         return has(cfg, "usb") and bool(cfg["usb"]["on"])
     return False
@@ -987,6 +1055,9 @@ def switch(cfg, per, on):
     if per == "rtc":
         cfg["rtc"]["on"] = on
         return set_clock(cfg), busy
+    if per == "nvm":
+        cfg["nvm"]["on"] = on
+        return set(), busy
     if per == "usb":                            # DP / DM / VUSB are its own pads
         cfg["usb"]["on"] = on
         return set(), busy
@@ -1501,9 +1572,37 @@ def check(cfg, f_cpu=None):
         if not used(cfg, u):
             continue
         c = cfg[u]
-        r = usart_baud(f, c["baud"], c["clk2x"])
         U = u.upper()
-        if r is None:
+        mode = c.get("mode", "async")
+        fs = funcs_of(cfg, u)
+        if mode in ("sync", "mspi"):
+            rs = usart_sync_baud(f, c["baud"])
+            r = None if rs is None else (rs[0], rs[1], (rs[1] - c["baud"]) / c["baud"] * 100)
+        else:
+            r = usart_baud(f, c["baud"], c["clk2x"])
+        need = {"sync": ("xck", "XCK (the clock)"), "mspi": ("xck", "XCK (SCK)"),
+                "rs485": ("xdir", "XDIR (the transceiver's direction)"),
+                "onewire": ("txd", "TXD (the line)")}.get(mode)
+        if need and f"{u}_{need[0]}" not in fs:
+            pad = func_pin(cfg, u + "_" + need[0])
+            out.append(("error", f"{U}: needs {need[1]} " +
+                        (f"at {pad}." if pad else "; this route has none: choose another "
+                         "route.")))
+        if mode == "onewire" and f"{u}_rxd" in fs:
+            out.append(("warning", f"{U}: one-wire uses TXD only; RXD "
+                        f"({fs[u + '_rxd']}) is not used."))
+        if mode != "mspi" and f"{u}_xck" in fs and mode != "sync":
+            out.append(("warning", f"{U}: XCK ({fs[u + '_xck']}) is used in the synchronous "
+                        "and SPI modes only."))
+        if mode != "rs485" and f"{u}_xdir" in fs:
+            out.append(("warning", f"{U}: XDIR ({fs[u + '_xdir']}) is used in RS-485 mode "
+                        "only."))
+        if mode == "mspi" and c["stdio"]:
+            out.append(("warning", f"{U}: printf() is not offered in SPI mode."))
+        if r is None and mode in ("sync", "mspi"):
+            out.append(("error", f"{U}: {c['baud']} Hz cannot be reached (clock / 2 .. "
+                        f"clock / 2046)."))
+        elif r is None:
             out.append(("error", f"{U}: {c['baud']} baud cannot be reached with a "
                         f"{fmt_hz(f)} clock."))
         elif abs(r[2]) > 2:
@@ -1526,6 +1625,11 @@ def check(cfg, f_cpu=None):
             out.append(("error", f"{S}: SCK ({func_pin(cfg, sp + '_sck')}) is needed."))
         if f"{sp}_mosi" not in fs and f"{sp}_miso" not in fs:
             out.append(("error", f"{S}: MOSI or MISO is needed."))
+        if cfg[sp]["role"] == "client" and f"{sp}_ss" not in fs:
+            out.append(("error", f"{S}: a client needs SS ({func_pin(cfg, sp + '_ss')})."))
+        if cfg[sp]["role"] != "client" and f"{sp}_ss" in fs:
+            out.append(("error", f"{S}: SS ({fs[sp + '_ss']}) is for the client mode; a host "
+                        "selects with a GPIO output."))
     for tw in TWIS:
         if not used(cfg, tw):
             continue
@@ -1533,7 +1637,15 @@ def check(cfg, f_cpu=None):
         if len(funcs_of(cfg, tw)) != 2:
             out.append(("error", f"{T}: SDA ({func_pin(cfg, tw + '_sda')}) and SCL "
                         f"({func_pin(cfg, tw + '_scl')}) are needed together."))
-        if twi_baud(f, cfg[tw]["freq"]) is None:
+        if cfg[tw]["role"] == "client":
+            a = int(cfg[tw]["address"])
+            if not 0 <= a <= 0x7F:
+                out.append(("error", f"{T}: the address is 7 bit (0x00 .. 0x7F)."))
+            elif not 0x08 <= a <= 0x77:
+                out.append(("warning", f"{T}: 0x{a:02X} is a reserved I2C address."))
+            if not 1 <= int(cfg[tw]["regs"]) <= 256:
+                out.append(("error", f"{T}: 1 .. 256 registers."))
+        elif twi_baud(f, cfg[tw]["freq"]) is None:
             out.append(("error", f"{T}: {fmt_hz(cfg[tw]['freq'])} cannot be reached with a "
                         f"{fmt_hz(f)} clock."))
         elif cfg[tw]["freq"] > 1_000_000:
@@ -1683,6 +1795,44 @@ def check(cfg, f_cpu=None):
             a["ev_in"] not in [n for n, _ in adc_channels(cfg)]:
         out.append(("error", "ADC: the input converted at each event is not one of its "
                     "channels."))
+    if s["irq_hi"] and s["irq_hi"] not in dd.VECTORS[tg]:
+        out.append(("error", f"Interrupts: the {device_name(cfg)} has no vector {s['irq_hi']}."))
+    if s["wdt_window"] != "OFF" and s["wdt"] == "off":
+        out.append(("warning", "Watchdog: the window needs the watchdog on."))
+    for a in ACS:
+        if a in cfg and has(cfg, a) and used(cfg, a) and cfg[a]["window"]:
+            b = ac_window_partner(cfg, a)
+            if b is None:
+                out.append(("error", f"{a.upper()}: no window comparator on this chip."))
+            elif not used(cfg, b):
+                out.append(("error", f"{a.upper()}: the window needs {b.upper()} (the upper "
+                            "limit) on."))
+            elif cfg[a]["pos"] != cfg[b]["pos"]:
+                out.append(("warning", f"{a.upper()} / {b.upper()}: in a window both compare "
+                            "the same signal: give them the same positive input."))
+    r = cfg["rtc"]
+    if r["on"]:
+        if r["cnt"]:
+            if int(r["presc"]) not in RTC_PRESC:
+                out.append(("error", "RTC: the prescaler is not possible."))
+            if not 1 <= int(r["per"]) <= 65535 or not 0 <= int(r["cmp"]) <= 65535:
+                out.append(("error", "RTC: period 1 .. 65535, compare 0 .. 65535."))
+            elif r["cmp_irq"] and int(r["cmp"]) > int(r["per"]):
+                out.append(("warning", "RTC: the compare value is above the period: it is "
+                            "never reached."))
+        if not r["cnt"] and not r["pit"] and not rtc_evgen_used(cfg):
+            out.append(("warning", "RTC: neither the counter nor the PIT is on."))
+    for n, gen, _ in evsys_used(cfg):
+        if not gen.startswith("RTC_"):
+            continue
+        if not r["on"]:
+            out.append(("error", f"Event channel {n}: {gen} needs the RTC on (RTC page)."))
+        elif gen in ("RTC_OVF", "RTC_CMP") and not r["cnt"]:
+            out.append(("error", f"Event channel {n}: {gen} needs the RTC counter."))
+        elif gen[-1] in "01" and gen.startswith(("RTC_EVGEN", "RTC_PITEV")) and \
+                r["evgen"][int(gen[-1])] == "OFF":
+            out.append(("error", f"Event channel {n}: {gen}: choose its PIT divider on the "
+                        "RTC page."))
     if s["sleep"] not in dict(SLEEP_MODES):
         out.append(("error", "Sleep: the mode is not possible."))
     # event system
@@ -1818,13 +1968,28 @@ class _Gen:
              "void system_init(void);",
              f"/* sleeps ({dict(SLEEP_MODES).get(s['sleep'], '').split(' (')[0]}) until "
              "an interrupt wakes the CPU; turns the interrupts on */",
-             "void system_sleep(void);"]
+             "void system_sleep(void);", "",
+             "/* a software reset (RSTCTRL.SWRR) */",
+             "static inline void system_reset(void)", "{",
+             f"    _PROTECTED_WRITE(RSTCTRL.SWRR, RSTCTRL_{feat(c, 'swrst')}_bm);", "}"]
+        if s["reset_flags"]:
+            h += ["", "/* the reset causes of this start (RSTCTRL.RSTFR): RSTCTRL_PORF_bm "
+                  "(power-on), _BORF_bm (brown-out), _EXTRF_bm (reset pin), _WDRF_bm "
+                  "(watchdog), _SWRF_bm (software), _UPDIRF_bm (UPDI) */",
+                  "extern uint8_t system_reset_flags;"]
+        if s["crc"]:
+            h += ["", "/* 1: the CRC of the flash at the start was right (CRCSCAN) */",
+                  "uint8_t system_flash_ok(void);"]
+        if feat(c, "mvio"):
+            h += ["", "/* 1: VDDIO2 (the MVIO pins' supply) is there */",
+                  "static inline uint8_t system_vddio2_ok(void)", "{",
+                  "    return (MVIO.STATUS & MVIO_VDDIO2S_bm) != 0;", "}"]
         if s["wdt"] != "off":
             h += ["/* the watchdog: call it more often than its time-out */",
                   "static inline void system_wdt_reset(void)",
                   "{", "    __asm__ __volatile__(\"wdr\");", "}"]
         hdr = _header("system.h", "System: clocks, watchdog, the start of the code", h,
-                      includes=("<stdint.h>",))
+                      includes=("<stdint.h>", "<avr/xmega.h>"))
         cc = _head("system.c", f"System of the {self.dev}: clocks, watchdog") + \
             ["#include <avr/io.h>", "#include <avr/interrupt.h>", "#include <avr/xmega.h>",
              '#include "system.h"'] + [f'#include "{m}.h"' for m in mods] + [""] + \
@@ -1882,10 +2047,49 @@ class _Gen:
         cc.append("    _PROTECTED_WRITE(CLKCTRL.MCLKCTRLB, " +
                   (f"{pd} | CLKCTRL_PEN_bm);   /* clock / {pdiv} */"
                    if pdiv > 1 else "0);                 /* no prescaler */"))
-        cc += ["}", "", "void system_init(void)", "{", "    clock_init();"]
+        cc += ["}", ""]
+        isr = []
+        if s["reset_flags"]:
+            cc[cc.index("static void clock_init(void)"):cc.index("static void clock_init(void)")] \
+                = ["uint8_t system_reset_flags;", ""]
+        if s["crc"]:
+            cc += ["static uint8_t flash_ok;", "", "uint8_t system_flash_ok(void)", "{",
+                   "    return flash_ok;", "}", ""]
+        cc += ["void system_init(void)", "{"]
+        if s["reset_flags"]:
+            cc += ["    system_reset_flags = RSTCTRL.RSTFR;",
+                   "    RSTCTRL.RSTFR = system_reset_flags;   /* clear them for the next start */"]
+        cc.append("    clock_init();")
         if s["wdt"] != "off":
-            cc.append(f"    _PROTECTED_WRITE(WDT.CTRLA, WDT_PERIOD_{s['wdt_period']}_gc);"
-                      f"   /* {dict(WDT_PERIODS)[s['wdt_period']]} */")
+            win = s["wdt_window"] if s["wdt_window"] in dict(WDT_WINDOWS) else "OFF"
+            cc.append("    _PROTECTED_WRITE(WDT.CTRLA, " +
+                      (f"WDT_WINDOW_{win}_gc | " if win != "OFF" else "") +
+                      f"WDT_PERIOD_{s['wdt_period']}_gc);"
+                      f"   /* {dict(WDT_PERIODS)[s['wdt_period']]}" +
+                      (f"; no wdr in the first {dict(WDT_WINDOWS)[win][11:]}"
+                       if win != "OFF" else "") + " */")
+        if s["crc"]:
+            cc += ["    /* the CRC of the flash (CRC-16-CCITT; its value is in the last two bytes, "
+                   "written by a post-build step) */",
+                   "    CRCSCAN.CTRLB = CRCSCAN_SRC_FLASH_gc;",
+                   "    _PROTECTED_WRITE(CRCSCAN.CTRLA, CRCSCAN_ENABLE_bm);",
+                   "    while (CRCSCAN.STATUS & CRCSCAN_BUSY_bm)", "        ;",
+                   "    flash_ok = (CRCSCAN.STATUS & CRCSCAN_OK_bm) != 0;"]
+        if s["vlm"] != "OFF":
+            cc += [f"    BOD.VLMCTRLA = BOD_VLMLVL_{s['vlm']}_gc;   /* the voltage level monitor "
+                   "(needs the BOD on: fuse BODCFG) */",
+                   f"    BOD.INTCTRL = BOD_VLMCFG_{s['vlm_edge']}_gc | BOD_VLMIE_bm;"]
+            isr += ["ISR(BOD_VLM_vect)", "{", "    BOD.INTFLAGS = BOD_VLMIF_bm;"] + \
+                _ub("vlm") + ["}", ""]
+        if s["mvio_irq"] and feat(c, "mvio"):
+            cc.append("    MVIO.INTCTRL = MVIO_VDDIO2IE_bm;   /* an interrupt when VDDIO2 comes or "
+                      "goes */")
+            isr += ["ISR(MVIO_MVIO_vect)", "{", "    MVIO.INTFLAGS = MVIO_VDDIO2IF_bm;"] + \
+                _ub("vddio2", "    ") + ["}", ""]
+        if s["irq_hi"]:
+            cc.append(f"    CPUINT.LVL1VEC = {s['irq_hi']}_vect_num;   /* high priority (level 1) */")
+        if s["irq_rr"]:
+            cc.append("    _PROTECTED_WRITE(CPUINT.CTRLA, CPUINT_LVL0RR_bm);   /* round robin */")
         cc += [f"    {m}_init();" for m in mods]
         cc += _ub("init")
         if s["sei"]:
@@ -1896,7 +2100,7 @@ class _Gen:
                "    sei();                          /* the next instruction still runs */",
                "    __asm__ __volatile__(\"sleep\");",
                f"    SLPCTRL.CTRLA = SLPCTRL_SMODE_{sm}_gc;   /* sleep off again */", "}",
-               ""] + _ub("functions", "") + [""]
+               ""] + isr + _ub("functions", "") + [""]
         return hdr, "\n".join(cc)
 
     # ── gpio ──
@@ -1972,11 +2176,23 @@ class _Gen:
         s = c[u]
         U = u.upper()
         fs = funcs_of(c, u)
+        mode = s.get("mode", "async")
         rx, tx = f"{u}_rxd" in fs, f"{u}_txd" in fs
-        reg, real, err = usart_baud(self.f, s["baud"], s["clk2x"]) or (64, 0, 0)
+        if mode == "onewire":
+            rx = tx                             # the receiver reads the line (loop-back)
+        sync = mode in ("sync", "mspi")
+        if sync:
+            reg, real = usart_sync_baud(self.f, s["baud"]) or (64, 0)
+            err = (real - s["baud"]) / s["baud"] * 100 if real else 0
+        else:
+            reg, real, err = usart_baud(self.f, s["baud"], s["clk2x"]) or (64, 0, 0)
+        if mode == "mspi":
+            return self._usart_mspi(u, fs, reg, real)
         irq = s["rx_irq"] and rx
         stdio = s["stdio"] and tx
         h = [f"void {u}_init(void);"]
+        if mode == "onewire":
+            h.append("/* one-wire: every byte sent comes back in the receiver too */")
         if tx:
             h += [f"void {u}_putc(char c);", f"void {u}_puts(const char *s);",
                   f"void {u}_write(const uint8_t *data, uint16_t len);"]
@@ -1986,8 +2202,8 @@ class _Gen:
                   "/* the next byte or -1 when none waits */", f"int16_t {u}_read(void);"]
         where = ", ".join(f"{FUNCS[x][1].split()[-1]} {p}" for x, p in sorted(fs.items()))
         hdr = _header(f"{u}.h", f"{U} ({where}), {s['baud']} baud", h)
-        cc = _head(f"{u}.c", f"{U}: asynchronous, {s['baud']} baud, route "
-                   f"{c['routes'][u]}") + \
+        cc = _head(f"{u}.c", f"{U}: {dict(USART_MODES)[mode].split(':')[0].split(' (')[0]}, "
+                   f"{s['baud']} baud, route {c['routes'][u]}") + \
             ["#include <avr/io.h>", "#include <avr/interrupt.h>"] + \
             (["#include <stdio.h>"] if stdio else []) + [f'#include "{u}.h"', ""] + \
             _ub("includes", "") + [""]
@@ -2011,23 +2227,39 @@ class _Gen:
             else:
                 cc += [f"static FILE {u}_stream = FDEV_SETUP_STREAM({u}_stdio_put, NULL, "
                        "_FDEV_SETUP_WRITE);", ""]
-        ctrlc = ["USART_CMODE_ASYNCHRONOUS_gc",
+        ctrlc = ["USART_CMODE_SYNCHRONOUS_gc" if sync else "USART_CMODE_ASYNCHRONOUS_gc",
                  {"none": "USART_PMODE_DISABLED_gc", "even": "USART_PMODE_EVEN_gc",
                   "odd": "USART_PMODE_ODD_gc"}[s["parity"]],
                  f"USART_SBMODE_{s['stop']}BIT_gc", f"USART_CHSIZE_{s['bits']}BIT_gc"]
         ctrlb = (["USART_RXEN_bm"] if rx else []) + (["USART_TXEN_bm"] if tx else []) + \
-            ["USART_RXMODE_CLK2X_gc" if s["clk2x"] else "USART_RXMODE_NORMAL_gc"]
+            ["USART_RXMODE_CLK2X_gc" if s["clk2x"] and not sync else "USART_RXMODE_NORMAL_gc"] + \
+            (["USART_ODME_bm"] if mode == "onewire" else [])
         cc += [f"void {u}_init(void)", "{"] + _route_lines(c, U)
         if tx:
             cc += _dirset([fs[f"{u}_txd"]])
-        if rx and s["rx_pull"]:
+        if mode == "onewire" and tx:
+            p = fs[f"{u}_txd"]
+            cc.append(f"    PORT{p[1]}.PIN{p[2]}CTRL |= PORT_PULLUPEN_bm;   /* the line {p}: "
+                      "pull-up (an external one is better) */")
+        if mode == "sync" and f"{u}_xck" in fs:
+            cc += _dirset([fs[f"{u}_xck"]])
+        if mode == "rs485" and f"{u}_xdir" in fs:
+            cc += _dirset([fs[f"{u}_xdir"]])
+        if rx and s["rx_pull"] and f"{u}_rxd" in fs and mode != "onewire":
             p = fs[f"{u}_rxd"]
             cc.append(f"    PORT{p[1]}.PIN{p[2]}CTRL |= PORT_PULLUPEN_bm;   /* RX {p}: pull-up */")
-        cc += [f"    {U}.BAUD = {reg};   /* 64 * {self.f} / ({8 if s['clk2x'] else 16} * "
-               f"{s['baud']}): {real:.0f} baud, {err:+.2f} % */",
-               f"    {U}.CTRLC = {' | '.join(ctrlc)};"]
-        if irq:
-            cc.append(f"    {U}.CTRLA = USART_RXCIE_bm;")
+        if sync:
+            cc.append(f"    {U}.BAUD = {reg};   /* ({self.f} / (2 * {s['baud']})) << 6: "
+                      f"{real:.0f} Hz at XCK, {err:+.2f} % */")
+        else:
+            cc.append(f"    {U}.BAUD = {reg};   /* 64 * {self.f} / ({8 if s['clk2x'] else 16} * "
+                      f"{s['baud']}): {real:.0f} baud, {err:+.2f} % */")
+        cc.append(f"    {U}.CTRLC = {' | '.join(ctrlc)};")
+        ctrla = (["USART_RXCIE_bm"] if irq else []) + \
+            (["USART_RS485_ENABLE_gc"] if mode == "rs485" else []) + \
+            (["USART_LBME_bm"] if mode == "onewire" else [])
+        if ctrla:
+            cc.append(f"    {U}.CTRLA = {' | '.join(ctrla)};")
         cc.append(f"    {U}.CTRLB = {' | '.join(ctrlb)};")
         if stdio:
             cc.append(f"    stdout = &{u}_stream;")
@@ -2063,12 +2295,52 @@ class _Gen:
         cc += _ub("functions", "") + [""]
         return hdr, "\n".join(cc)
 
+    def _usart_mspi(self, u, fs, reg, real):
+        """USART as an SPI host (MSPI): XCK = SCK, TXD = MOSI, RXD = MISO."""
+        c = self.c
+        s = c[u]
+        U = u.upper()
+        m = int(s["spi_mode"])
+        h = [f"void {u}_init(void);", "/* sends a byte and returns the one received */",
+             f"uint8_t {u}_transfer(uint8_t b);",
+             "/* len bytes: tx (NULL: 0xFF) out, rx (NULL: dropped) in */",
+             f"void {u}_transfer_buf(const uint8_t *tx, uint8_t *rx, uint16_t len);"]
+        where = ", ".join(f"{FUNCS[x][1].split()[-1]} {p}" for x, p in sorted(fs.items()))
+        hdr = _header(f"{u}.h", f"{U} as SPI host ({where}), mode {m}", h)
+        cc = _head(f"{u}.c", f"{U}: SPI host (MSPI), {fmt_hz(real)}, route {c['routes'][u]}",
+                   ("Chip selects: GPIO outputs with a name (gpio.h), low while selected.",)) + \
+            ["#include <avr/io.h>", f'#include "{u}.h"', ""] + _ub("includes", "") + [""] + \
+            [f"void {u}_init(void)", "{"] + _route_lines(c, U)
+        outs = [fs[x] for x in (f"{u}_txd", f"{u}_xck") if x in fs]
+        cc += _dirset(outs)
+        if m >= 2 and f"{u}_xck" in fs:
+            p = fs[f"{u}_xck"]
+            cc.append(f"    PORT{p[1]}.PIN{p[2]}CTRL |= PORT_INVEN_bm;   /* CPOL 1: XCK idles "
+                      "high */")
+        ctrlc = ["USART_CMODE_MSPI_gc"] + (["USART_UDORD_bm"] if s["order"] == "lsb" else []) + \
+            (["USART_UCPHA_bm"] if m & 1 else [])
+        cc += [f"    {U}.BAUD = {reg};   /* SCK {fmt_hz(real)} */",
+               f"    {U}.CTRLC = {' | '.join(ctrlc)};",
+               f"    {U}.CTRLB = USART_RXEN_bm | USART_TXEN_bm;"] + _ub("init") + ["}", "",
+               f"uint8_t {u}_transfer(uint8_t b)", "{",
+               f"    while (!({U}.STATUS & USART_DREIF_bm))", "        ;",
+               f"    {U}.TXDATAL = b;", f"    while (!({U}.STATUS & USART_RXCIF_bm))", "        ;",
+               f"    return {U}.RXDATAL;", "}", "",
+               f"void {u}_transfer_buf(const uint8_t *tx, uint8_t *rx, uint16_t len)", "{",
+               "    for (uint16_t i = 0; i < len; i++) {",
+               f"        uint8_t b = {u}_transfer(tx ? tx[i] : 0xFF);",
+               "        if (rx)", "            rx[i] = b;", "    }", "}", ""] + \
+            _ub("functions", "") + [""]
+        return hdr, "\n".join(cc)
+
     # ── SPI ──
     def spi(self, sp):
         c = self.c
         s = c[sp]
         S = sp.upper()
         fs = funcs_of(c, sp)
+        if s.get("role") == "client":
+            return self._spi_client(sp, fs)
         presc, x2 = spi_div_bits(int(s["div"]))
         h = [f"void {sp}_init(void);", "/* sends a byte and returns the one received */",
              f"uint8_t {sp}_transfer(uint8_t b);",
@@ -2098,12 +2370,111 @@ class _Gen:
             _ub("functions", "") + [""]
         return hdr, "\n".join(cc)
 
+    def _spi_client(self, sp, fs):
+        c = self.c
+        s = c[sp]
+        S = sp.upper()
+        n = int(s["rx_buf"])
+        h = [f"void {sp}_init(void);",
+             "/* the bytes the host sent: the number waiting, the next one or -1 */",
+             f"uint16_t {sp}_available(void);", f"int16_t {sp}_read(void);",
+             "/* the byte the host gets at its next transfer */",
+             f"void {sp}_set_reply(uint8_t b);"]
+        where = ", ".join(f"{FUNCS[x][1].split()[-1]} {p}" for x, p in sorted(fs.items()))
+        hdr = _header(f"{sp}.h", f"{S} client ({where}), mode {s['mode']}", h)
+        a = (["SPI_DORD_bm"] if s["order"] == "lsb" else []) + ["SPI_ENABLE_bm"]
+        miso = [fs[f"{sp}_miso"]] if f"{sp}_miso" in fs else []
+        cc = _head(f"{sp}.c", f"{S} client: the host selects it with SS, route "
+                   f"{c['routes'][sp]}") + \
+            ["#include <avr/io.h>", "#include <avr/interrupt.h>", f'#include "{sp}.h"', ""] + \
+            _ub("includes", "") + ["",
+             f"#define {S}_RX_SIZE {n}", f"static volatile uint8_t rx_buf[{S}_RX_SIZE];",
+             "static volatile uint16_t rx_head, rx_tail;",
+             f"static volatile uint8_t reply = 0x{int(s['reply']) & 0xFF:02X};", "",
+             f"ISR({S}_INT_vect)", "{", f"    uint8_t b = {S}.DATA;   /* clears the flag */",
+             f"    {S}.DATA = reply;   /* for the next byte */",
+             f"    uint16_t next = (uint16_t)((rx_head + 1) % {S}_RX_SIZE);",
+             "    if (next != rx_tail) {", "        rx_buf[rx_head] = b;", "        rx_head = next;",
+             "    }"] + _ub(f"{sp}_rx") + ["}", "",
+             f"void {sp}_init(void)", "{"] + _route_lines(c, S) + _dirset(miso) + \
+            [f"    {S}.CTRLB = SPI_MODE_{s['mode']}_gc;",
+             f"    {S}.DATA = reply;", f"    {S}.INTCTRL = SPI_IE_bm;",
+             f"    {S}.CTRLA = {' | '.join(a)};   /* client: SCK and SS from the host */"] + \
+            _ub("init") + ["}", "",
+             f"uint16_t {sp}_available(void)", "{", "    uint8_t s = SREG;", "    cli();",
+             f"    uint16_t k = (uint16_t)((rx_head + {S}_RX_SIZE - rx_tail) % {S}_RX_SIZE);",
+             "    SREG = s;", "    return k;", "}", "",
+             f"int16_t {sp}_read(void)", "{", "    if (rx_head == rx_tail)", "        return -1;",
+             "    uint8_t b = rx_buf[rx_tail];",
+             f"    rx_tail = (uint16_t)((rx_tail + 1) % {S}_RX_SIZE);", "    return b;", "}", "",
+             f"void {sp}_set_reply(uint8_t b)", "{", "    reply = b;", "}", ""] + \
+            _ub("functions", "") + [""]
+        return hdr, "\n".join(cc)
+
+    def _twi_client(self, tw, fs):
+        c = self.c
+        s = c[tw]
+        T = tw.upper()
+        n = int(s["regs"])
+        adr = int(s["address"]) & 0x7F
+        h = [f"void {tw}_init(void);",
+             "/* the client's registers: the host writes the register number, then data; "
+             "a read returns the data from that number on */",
+             f"#define {T}_REGS {n}", f"extern volatile uint8_t {tw}_regs[{T}_REGS];"]
+        where = ", ".join(f"{FUNCS[x][1].split()[-1]} {p}" for x, p in sorted(fs.items()))
+        hdr = _header(f"{tw}.h", f"{T} client (I2C target) at 0x{adr:02X} ({where})", h)
+        cc = _head(f"{tw}.c", f"{T} client at address 0x{adr:02X}, route {c['routes'][tw]}") + \
+            ["#include <avr/io.h>", "#include <avr/interrupt.h>", f'#include "{tw}.h"', ""] + \
+            _ub("includes", "") + ["",
+             f"volatile uint8_t {tw}_regs[{T}_REGS];",
+             "static uint8_t reg;          /* the register of the next byte */",
+             "static uint8_t first;        /* the next byte written is the register number */",
+             "static uint8_t sent;         /* bytes sent in this read */",
+             "",
+             f"ISR({T}_TWIS_vect)", "{", f"    uint8_t st = {T}.SSTATUS;",
+             "    if (st & (TWI_COLL_bm | TWI_BUSERR_bm)) {",
+             f"        {T}.SSTATUS = TWI_COLL_bm | TWI_BUSERR_bm;",
+             f"        {T}.SCTRLB = TWI_SCMD_COMPTRANS_gc;", "        return;", "    }",
+             "    if (st & TWI_APIF_bm) {",
+             "        if (st & TWI_AP_bm) {           /* its address */",
+             "            first = !(st & TWI_DIR_bm);",
+             "            sent = 0;",
+             f"            {T}.SCTRLB = TWI_SCMD_RESPONSE_gc;   /* ACK */",
+             "        } else {                        /* stop */",
+             f"            {T}.SSTATUS = TWI_APIF_bm;"] + _ub(f"{tw}_stop", "            ") + [
+             f"            {T}.SCTRLB = TWI_SCMD_COMPTRANS_gc;", "        }",
+             "    } else if (st & TWI_DIF_bm) {",
+             "        if (st & TWI_DIR_bm) {          /* the host reads */",
+             "            if (sent && (st & TWI_RXACK_bm)) {   /* the host is done (NACK) */",
+             f"                {T}.SCTRLB = TWI_SCMD_COMPTRANS_gc;", "                return;",
+             "            }", "            sent++;",
+             f"            {T}.SDATA = {tw}_regs[reg % {T}_REGS];", "            reg++;",
+             f"            {T}.SCTRLB = TWI_SCMD_RESPONSE_gc;",
+             "        } else {                        /* the host writes */",
+             f"            uint8_t b = {T}.SDATA;", "            if (first) {",
+             "                reg = b;", "                first = 0;", "            } else {",
+             f"                {tw}_regs[reg % {T}_REGS] = b;"] + _ub(f"{tw}_written", "                ") + [
+             "                reg++;", "            }",
+             f"            {T}.SCTRLB = TWI_SCMD_RESPONSE_gc;   /* ACK */", "        }", "    }",
+             "}", "",
+             f"void {tw}_init(void)", "{"] + _route_lines(c, T)
+        if s["pullup"]:
+            for p in sorted(fs.values()):
+                cc.append(f"    PORT{p[1]}.PIN{p[2]}CTRL |= PORT_PULLUPEN_bm;   /* {p}: "
+                          "the internal pull-up (weak) */")
+        cc += [f"    {T}.SADDR = 0x{adr << 1:02X};   /* 0x{adr:02X} << 1 */",
+               f"    {T}.SCTRLA = TWI_DIEN_bm | TWI_APIEN_bm | TWI_PIEN_bm | TWI_ENABLE_bm;"] + \
+            _ub("init") + ["}", ""] + _ub("functions", "") + [""]
+        return hdr, "\n".join(cc)
+
     # ── TWI ──
     def twi(self, tw):
         c = self.c
         s = c[tw]
         T = tw.upper()
         fs = funcs_of(c, tw)
+        if s.get("role") == "client":
+            return self._twi_client(tw, fs)
         reg, real = twi_baud(self.f, s["freq"]) or (0, 0)
         h = [f"void {tw}_init(void);",
              "/* address: 7 bit; the functions return 0, or -1 on a NACK / bus error"
@@ -2760,24 +3131,118 @@ class _Gen:
 
     # ── RTC ──
     def rtc(self):
-        r = self.c["rtc"]
-        clk = feat(self.c, "rtc_xosc") if r["clock"] == "xosc32k" else "OSC32K"
+        c = self.c
+        r = c["rtc"]
+        clk = feat(c, "rtc_xosc") if r["clock"] == "xosc32k" else "OSC32K"
         n = int(r["period"])
+        evg = rtc_evgen_used(c)
+        pit = r["pit"] or bool(evg) or rtc_pit_events(c)
+        cnt = r["cnt"]
         h = ["void rtc_init(void);"]
-        hdr = _header("rtc.h", f"RTC: periodic interrupt (PIT) every {n} cycles of the "
-                      f"{clk}", h)
-        cc = _head("rtc.c", f"RTC: periodic interrupt every {n} / 32768 s") + \
+        if cnt:
+            pr = int(r["presc"])
+            h += [f"#define RTC_COUNT_HZ {32768 // pr}UL   /* one count */",
+                  "static inline uint16_t rtc_count(void) { return RTC.CNT; }",
+                  "/* the compare value (RTC.CMP) */",
+                  "static inline void rtc_set_compare(uint16_t v)", "{",
+                  "    while (RTC.STATUS & RTC_CMPBUSY_bm)", "        ;", "    RTC.CMP = v;", "}"]
+        what = ", ".join(x for x in (
+            f"periodic interrupt (PIT) every {n} cycles" if pit and r["pit"] else
+            "PIT for events" if pit else "",
+            f"counter (32768 / {r['presc']} Hz, period {int(r['per']) + 1})" if cnt else "")
+            if x)
+        hdr = _header("rtc.h", f"RTC: {what} from the {clk}", h)
+        cc = _head("rtc.c", f"RTC: {what}") + \
             ["#include <avr/io.h>", "#include <avr/interrupt.h>", '#include "rtc.h"', ""] + \
             _ub("includes", "") + [""] + \
             ["void rtc_init(void)", "{", "    while (RTC.STATUS)", "        ;",
-             f"    RTC.CLKSEL = RTC_CLKSEL_{clk}_gc;", "    while (RTC.PITSTATUS)", "        ;"] + \
-            (["    RTC.PITINTCTRL = RTC_PI_bm;"] if r["irq"] else []) + \
-            [f"    RTC.PITCTRLA = RTC_PERIOD_CYC{n}_gc | RTC_PITEN_bm;"] + _ub("init") + \
-            ["}", ""]
-        if r["irq"]:
-            cc += ["ISR(RTC_PIT_vect)", "{", "    RTC.PITINTFLAGS = RTC_PI_bm;"] + \
-                _ub("rtc_pit") + ["}", ""]
-        cc += _ub("functions", "") + [""]
+             f"    RTC.CLKSEL = RTC_CLKSEL_{clk}_gc;"]
+        isr = []
+        if cnt:
+            ints = (["RTC_OVF_bm"] if r["ovf_irq"] else []) + \
+                (["RTC_CMP_bm"] if r["cmp_irq"] else [])
+            cc += [f"    RTC.PER = {int(r['per'])};   /* overflow after {int(r['per']) + 1} counts: "
+                   f"{(int(r['per']) + 1) * int(r['presc']) / 32768:.4g} s */",
+                   f"    RTC.CMP = {int(r['cmp'])};"] + \
+                ([f"    RTC.INTCTRL = {' | '.join(ints)};"] if ints else []) + \
+                ["    while (RTC.STATUS)", "        ;",
+                 f"    RTC.CTRLA = RTC_PRESCALER_DIV{int(r['presc'])}_gc | RTC_RUNSTDBY_bm | "
+                 "RTC_RTCEN_bm;"]
+            if ints:
+                isr += ["ISR(RTC_CNT_vect)", "{", "    uint8_t f = RTC.INTFLAGS;",
+                        "    RTC.INTFLAGS = f;"]
+                if r["ovf_irq"]:
+                    isr += ["    if (f & RTC_OVF_bm) {"] + _ub("rtc_overflow", "        ") + ["    }"]
+                if r["cmp_irq"]:
+                    isr += ["    if (f & RTC_CMP_bm) {"] + _ub("rtc_compare", "        ") + ["    }"]
+                isr += ["}", ""]
+        if pit:
+            cc += ["    while (RTC.PITSTATUS)", "        ;"]
+            if evg:
+                cc.append("    RTC.PITEVGENCTRLA = " + " | ".join(
+                    f"RTC_EVGEN{k}SEL_{r['evgen'][k]}_gc" for k in (0, 1)
+                    if r["evgen"][k] != "OFF") + ";   /* PIT events */")
+            if r["pit"] and r["irq"]:
+                cc.append("    RTC.PITINTCTRL = RTC_PI_bm;")
+                isr += ["ISR(RTC_PIT_vect)", "{", "    RTC.PITINTFLAGS = RTC_PI_bm;"] + \
+                    _ub("rtc_pit") + ["}", ""]
+            cc.append(f"    RTC.PITCTRLA = RTC_PERIOD_CYC{n}_gc | RTC_PITEN_bm;")
+        cc += _ub("init") + ["}", ""] + isr + _ub("functions", "") + [""]
+        return hdr, "\n".join(cc)
+
+    # ── EEPROM, signature row, user row ──
+    def nvm(self):
+        eb = family(self.c) == "EB"
+        h = ["void nvm_init(void);   /* nothing to set up; for the user code */", "",
+             "#define NVM_EEPROM_SIZE EEPROM_SIZE", "#define NVM_USERROW_SIZE USER_SIGNATURES_SIZE",
+             "", "/* EEPROM: addresses 0 .. NVM_EEPROM_SIZE - 1 */",
+             "static inline uint8_t nvm_eeprom_read(uint16_t addr)", "{",
+             "    return *(const volatile uint8_t *)(MAPPED_EEPROM_START + addr);", "}",
+             "/* writes when the byte differs (erase + write: some ms) */",
+             "void nvm_eeprom_write(uint16_t addr, uint8_t value);",
+             "void nvm_eeprom_read_block(uint16_t addr, void *dst, uint16_t len);",
+             "void nvm_eeprom_write_block(uint16_t addr, const void *src, uint16_t len);", "",
+             "/* the user row (USERROW; written with the programmer), 0 .. NVM_USERROW_SIZE - 1 */",
+             "static inline uint8_t nvm_userrow_read(uint16_t addr)", "{",
+             "    return *(const volatile uint8_t *)(USER_SIGNATURES_START + addr);", "}", "",
+             "/* the 16 byte serial number of this chip (SIGROW.SERNUM0..15) */",
+             "void nvm_serial(uint8_t sn[16]);",
+             "/* the device ID: 0x1E, then two bytes (SIGROW.DEVICEID0..2) */",
+             "uint32_t nvm_device_id(void);"]
+        hdr = _header("nvm.h", "EEPROM, serial number, user row", h,
+                      includes=("<stdint.h>", "<avr/io.h>"))
+        wait = ["    while (NVMCTRL.STATUS & NVMCTRL_EEBUSY_bm)", "        ;"]
+        if eb:                                  # AVR EB: page buffer, then erase + write
+            nocmd = "NVMCTRL_CMD_NOCMD_gc"
+            wr = wait + ["    _PROTECTED_WRITE_SPM(NVMCTRL.CTRLA, NVMCTRL_CMD_EEPBCLR_gc);"] + \
+                wait + [f"    _PROTECTED_WRITE_SPM(NVMCTRL.CTRLA, {nocmd});",
+                        "    *(volatile uint8_t *)(MAPPED_EEPROM_START + addr) = value;   /* the "
+                        "page buffer */",
+                        "    _PROTECTED_WRITE_SPM(NVMCTRL.CTRLA, NVMCTRL_CMD_EEPERW_gc);"] + \
+                wait + [f"    _PROTECTED_WRITE_SPM(NVMCTRL.CTRLA, {nocmd});"]
+        else:                                   # AVR DA / DB / DD / DU: byte erase + write
+            wr = wait + ["    _PROTECTED_WRITE_SPM(NVMCTRL.CTRLA, NVMCTRL_CMD_EEERWR_gc);",
+                         "    *(volatile uint8_t *)(MAPPED_EEPROM_START + addr) = value;"] + \
+                wait + ["    _PROTECTED_WRITE_SPM(NVMCTRL.CTRLA, NVMCTRL_CMD_NONE_gc);"]
+        cc = _head("nvm.c", "EEPROM (NVMCTRL), serial number (SIGROW), user row") + \
+            ["#include <avr/io.h>", "#include <avr/xmega.h>", '#include "nvm.h"', ""] + \
+            _ub("includes", "") + ["", "void nvm_init(void)", "{"] + _ub("init") + ["}", "",
+             "void nvm_eeprom_write(uint16_t addr, uint8_t value)", "{",
+             "    if (addr >= NVM_EEPROM_SIZE || nvm_eeprom_read(addr) == value)", "        return;",
+             "    uint8_t sreg = SREG;", "    __asm__ __volatile__(\"cli\" ::: \"memory\");"] + \
+            wr + ["    SREG = sreg;", "}", "",
+                  "void nvm_eeprom_read_block(uint16_t addr, void *dst, uint16_t len)", "{",
+                  "    uint8_t *d = (uint8_t *)dst;", "    while (len--)",
+                  "        *d++ = nvm_eeprom_read(addr++);", "}", "",
+                  "void nvm_eeprom_write_block(uint16_t addr, const void *src, uint16_t len)",
+                  "{", "    const uint8_t *s = (const uint8_t *)src;", "    while (len--)",
+                  "        nvm_eeprom_write(addr++, *s++);", "}", "",
+                  "void nvm_serial(uint8_t sn[16])", "{",
+                  "    const volatile uint8_t *p = &SIGROW.SERNUM0;",
+                  "    for (uint8_t i = 0; i < 16; i++)", "        sn[i] = p[i];", "}", "",
+                  "uint32_t nvm_device_id(void)", "{",
+                  "    return ((uint32_t)SIGROW.DEVICEID0 << 16) | ((uint16_t)SIGROW.DEVICEID1 << 8)"
+                  " | SIGROW.DEVICEID2;", "}", ""] + _ub("functions", "") + [""]
         return hdr, "\n".join(cc)
 
     # ── analog comparators ──
@@ -2791,6 +3256,11 @@ class _Gen:
             h += [f"/* {A}: 1 when the positive input is above the negative one */",
                   f"static inline uint8_t {a}_state(void) {{ return ({A}.STATUS & "
                   "AC_CMPSTATE_bm) != 0; }"]
+            if ac_window_on(c, a):
+                h += [f"/* the window {A} (lower limit) .. {ac_window_partner(c, a).upper()} "
+                      "(upper limit): 0 above, 1 inside, 2 below */",
+                      f"static inline uint8_t {a}_window(void) {{ return ({A}.STATUS & "
+                      "AC_WINSTATE_gm) >> AC_WINSTATE_gp; }"]
         hdr = _header("ac.h", "Analog comparators: " + ", ".join(a.upper() for a in acs), h)
         cc = _head("ac.c", "Analog comparators") + \
             ["#include <avr/io.h>", "#include <avr/interrupt.h>", '#include "ac.h"', ""] + \
@@ -2812,7 +3282,14 @@ class _Gen:
             if k["neg"] == "DACREF":
                 cc.append(f"    {A}.DACREF = {min(255, ac_dacref(c, a))};   /* "
                           f"{k['dacref_mv']} mV */")
-            if k["irq"] != "none":
+            if ac_window_on(c, a):
+                cc.append(f"    {A}.CTRLB = AC_WINSEL_UPSEL1_gc;   /* window: "
+                          f"{ac_window_partner(c, a).upper()} is the upper limit */")
+            if ac_window_on(c, a) and k["win_irq"] != "none":
+                cc.append(f"    {A}.INTCTRL = AC_INTMODE_WINDOW_{k['win_irq']}_gc | AC_CMP_bm;")
+                isr += [f"ISR({A}_AC_vect)", "{", f"    {A}.STATUS = AC_CMPIF_bm;"] + \
+                    _ub(f"{a}_window") + ["}", ""]
+            elif k["irq"] != "none":
                 cc.append(f"    {A}.INTCTRL = {feat(c, 'ac_int')}{mode[k['irq']]}_gc | "
                           "AC_CMP_bm;")
                 isr += [f"ISR({A}_AC_vect)", "{", f"    {A}.STATUS = AC_CMPIF_bm;"] + \

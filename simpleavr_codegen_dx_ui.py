@@ -26,7 +26,7 @@ PAGES = ((("pin", "Pin", None), ("system", "System", "#a0a0a0")) +
          tuple((i, i.upper(), "analog") for i in dx.OPS) +
          tuple((i, i.upper(), "logic") for i in dx.LUTS) +
          (("evsys", "Events", "event"), ("rtc", "RTC", "clock"), ("usb", "USB", "usb"),
-          ("code", "Code preview", None)))
+          ("nvm", "EEPROM", "#a0a0a0"), ("code", "Code preview", None)))
 
 
 def func_color(fid):
@@ -415,6 +415,32 @@ class DxCodeGenWindow(CodeGenWindow):
         p.combo("Watchdog", d, "wdt", [("off", "Off"), ("on", "Reset")])
         p.combo("Time-out", d, "wdt_period", list(dx.WDT_PERIODS),
                 en=lambda c: c["system"]["wdt"] != "off")
+        p.combo("Window (no reset within it)", d, "wdt_window", list(dx.WDT_WINDOWS),
+                en=lambda c: c["system"]["wdt"] != "off",
+                tip="A wdr in the closed window resets the chip too")
+        p.section("Reset and supply")
+        p.check("Keep the reset cause (system_reset_flags)", d, "reset_flags")
+        p.combo("Voltage level monitor (VLM)", d, "vlm", list(dx.VLM_LEVELS))
+        p.combo("VLM interrupt when", d, "vlm_edge", list(dx.VLM_EDGES),
+                en=lambda c: c["system"]["vlm"] != "OFF")
+        p.check("Interrupt when VDDIO2 comes or goes (MVIO)", d, "mvio_irq",
+                vis=lambda c: dx.feat(c, "mvio"))
+        p.check("Check the CRC of the flash at the start (CRCSCAN)", d, "crc",
+                tip="Needs the CRC-16 of the flash in its last two bytes, written by a "
+                    "post-build step; system_flash_ok() gives the result")
+        p.info(lambda c: "system_reset(): a software reset." +
+               (" The VLM works while the brown-out detector is on (fuse BODCFG); its level "
+                "is relative to the BOD level. The interrupt runs the user code vlm."
+                if c["system"]["vlm"] != "OFF" else "") +
+               (" system_vddio2_ok() reads the VDDIO2 status." if dx.feat(c, "mvio") else "") +
+               (" The CRC covers the whole flash: the last two bytes must hold the CRC-16 "
+                "(CCITT) of everything before them, otherwise system_flash_ok() returns 0."
+                if c["system"]["crc"] else ""))
+        p.section("Interrupts")
+        p.combo("High priority interrupt (level 1)", d, "irq_hi",
+                lambda c: [("", "None")] + [(v, v.replace("_", " ")) for v in dx.dd.VECTORS[
+                    c["target"]]])
+        p.check("Round robin for the normal interrupts", d, "irq_rr")
         p.section("Sleep")
         p.combo("Sleep mode", d, "sleep", list(dx.SLEEP_MODES))
         p.info(lambda c: "system_sleep() sleeps in this mode until an interrupt (it "
@@ -434,8 +460,9 @@ class DxCodeGenWindow(CodeGenWindow):
     def _usart_page(self, u):
         U = u.upper()
         p = Page(self, U, lambda c: (
-            f"{u}.c / {u}.h: {U}, asynchronous. Its pins follow the route; a pin of another "
-            "route in the drawing moves it there."))
+            f"{u}.c / {u}.h: {U}. Its pins follow the route; a pin of another route in the "
+            "drawing moves it there. XCK and XDIR: give their pins the function for the "
+            "synchronous, SPI and RS-485 modes."))
         d = lambda c: c[u]                              # noqa: E731
         g, s = self._use(u)
         p.check(f"Use {U} (takes TX and RX of the route)", d, None, get=g, put=s)
@@ -443,61 +470,121 @@ class DxCodeGenWindow(CodeGenWindow):
         self._route_combo(p, u)
         rx = lambda c: on(c) and f"{u}_rxd" in dx.funcs_of(c, u)   # noqa: E731
         tx = lambda c: on(c) and f"{u}_txd" in dx.funcs_of(c, u)   # noqa: E731
-        p.edit_combo("Baud rate", d, "baud", dx.BAUDS, "", en=on)
-        p.check("Double speed (CLK2X)", d, "clk2x", en=on)
-        p.combo("Data bits", d, "bits", [(b, str(b)) for b in (5, 6, 7, 8)], en=on)
+        def put_mode(c, v):
+            c[u]["mode"] = v
+            sig = {"sync": "XCK", "mspi": "XCK", "rs485": "XDIR"}.get(v)
+            if sig and on(c):                   # its pin, when free
+                pad = dx.route_pins(c["target"], U, c["routes"][u]).get(sig)
+                if pad and pad in c["pins"] and c["pins"][pad]["func"] == "unused":
+                    dx.assign(c, pad, f"{u}_{sig.lower()}")
+        p.combo("Mode", d, "mode", list(dx.USART_MODES), en=on, put=put_mode)
+        mspi = lambda c: c[u]["mode"] == "mspi"            # noqa: E731
+        uart = lambda c: on(c) and not mspi(c)             # noqa: E731
+        asy = lambda c: uart(c) and c[u]["mode"] != "sync"  # noqa: E731
+        p.edit_combo(lambda c: "SCK frequency" if mspi(c) else "Clock (XCK)"
+                     if c[u]["mode"] == "sync" else "Baud rate", d, "baud", dx.BAUDS, "", en=on)
+        p.combo("SPI mode", d, "spi_mode", [(0, "0 (CPOL 0, CPHA 0)"), (1, "1 (CPOL 0, CPHA 1)"),
+                                            (2, "2 (CPOL 1, CPHA 0)"), (3, "3 (CPOL 1, CPHA 1)")],
+                en=on, vis=mspi)
+        p.combo("Bit order", d, "order", [("msb", "MSB first"), ("lsb", "LSB first")], en=on,
+                vis=mspi)
+        p.check("Double speed (CLK2X)", d, "clk2x", en=asy, vis=lambda c: not mspi(c))
+        p.combo("Data bits", d, "bits", [(b, str(b)) for b in (5, 6, 7, 8)], en=uart,
+                vis=lambda c: not mspi(c))
         p.combo("Parity", d, "parity", [("none", "None"), ("even", "Even"), ("odd", "Odd")],
-                en=on)
-        p.combo("Stop bits", d, "stop", [(1, "1"), (2, "2")], en=on)
-        p.check("Receive with interrupt into a buffer", d, "rx_irq", en=rx)
+                en=uart, vis=lambda c: not mspi(c))
+        p.combo("Stop bits", d, "stop", [(1, "1"), (2, "2")], en=uart, vis=lambda c: not mspi(c))
+        rx1 = lambda c: (rx(c) or (on(c) and c[u]["mode"] == "onewire")) and not mspi(c)  # noqa
+        p.check("Receive with interrupt into a buffer", d, "rx_irq", en=rx1,
+                vis=lambda c: not mspi(c))
         p.combo("Receive buffer", d, "rx_buf",
                 [(n, f"{n} bytes") for n in (16, 32, 64, 128, 256)],
-                en=lambda c: rx(c) and c[u]["rx_irq"])
-        p.check("Pull-up at RX", d, "rx_pull", en=rx)
-        p.check("printf() / scanf() through this USART (stdio)", d, "stdio", en=tx)
+                en=lambda c: rx1(c) and c[u]["rx_irq"], vis=lambda c: not mspi(c))
+        p.check("Pull-up at RX", d, "rx_pull", en=lambda c: rx(c) and c[u]["mode"] != "onewire",
+                vis=lambda c: not mspi(c))
+        p.check("printf() / scanf() through this USART (stdio)", d, "stdio",
+                en=lambda c: tx(c) and not mspi(c), vis=lambda c: not mspi(c))
 
         def info(c):
             if not on(c):
                 return ""
+            m = c[u]["mode"]
+            if m in ("sync", "mspi"):
+                r = dx.usart_sync_baud(self.f_cpu, c[u]["baud"])
+                if r is None:
+                    return "This clock cannot be reached (clock / 2 .. clock / 2046)."
+                if m == "mspi":
+                    return (f"SCK {dx.fmt_hz(r[1])}. {u}_transfer(), {u}_transfer_buf(); chip "
+                            "selects: GPIO outputs.")
+                return (f"XCK {dx.fmt_hz(r[1])} (this chip is the clock host). "
+                        f"{u}_putc(), {u}_getc().")
             r = dx.usart_baud(self.f_cpu, c[u]["baud"], c[u]["clk2x"])
             if r is None:
                 return "This baud rate cannot be reached with this clock."
             return (f"BAUD = {r[0]}: {r[1]:.0f} baud, error {r[2]:+.2f} %. "
-                    f"{u}_putc(), {u}_puts(), {u}_getc(), {u}_available().")
+                    f"{u}_putc(), {u}_puts(), {u}_getc(), {u}_available()." +
+                    {"rs485": " XDIR is high while sending (the transceiver's DE / /RE).",
+                     "onewire": " TXD is the open-drain line with a pull-up; every byte "
+                     "sent is also received (read it back to check for collisions)."}.get(m, ""))
         p.info(info)
         return p
 
     def _spi_page(self, sp):
         S = sp.upper()
-        p = Page(self, S, f"{sp}.c / {sp}.h: {S} master. Chip selects: GPIO outputs with a "
-                 "name.")
+        p = Page(self, S, f"{sp}.c / {sp}.h: {S} as host (chip selects: GPIO outputs with a "
+                 "name) or as client (the host selects it at SS).")
         d = lambda c: c[sp]                             # noqa: E731
         g, s = self._use(sp)
         p.check(f"Use {S} (takes MOSI, MISO and SCK of the route)", d, None, get=g, put=s)
         on = lambda c: dx.used(c, sp)                   # noqa: E731
         self._route_combo(p, sp)
+        cl = lambda c: c[sp]["role"] == "client"       # noqa: E731
+
+        def put_role(c, v):
+            c[sp]["role"] = v
+            pad = dx.route_pins(c["target"], S, c["routes"][sp]).get("SS")
+            if pad and pad in c["pins"]:
+                if v == "client" and on(c) and c["pins"][pad]["func"] == "unused":
+                    dx.assign(c, pad, f"{sp}_ss")
+                elif v != "client" and c["pins"][pad]["func"] == f"{sp}_ss":
+                    dx.assign(c, pad, "unused")
+        p.combo("Role", d, "role", [("host", "Host (master)"), ("client", "Client (slave)")],
+                en=on, put=put_role)
         p.combo("Mode", d, "mode", [(0, "0 (CPOL 0, CPHA 0)"), (1, "1 (CPOL 0, CPHA 1)"),
                                     (2, "2 (CPOL 1, CPHA 0)"), (3, "3 (CPOL 1, CPHA 1)")], en=on)
         p.combo("Bit order", d, "order", [("msb", "MSB first"), ("lsb", "LSB first")], en=on)
         p.combo("SCK", d, "div", lambda c: [(v, f"clock / {v} ({dx.fmt_hz(self.f_cpu / v)})")
-                                            for v in dx.SPI_DIVS], en=on)
+                                            for v in dx.SPI_DIVS], en=on,
+                vis=lambda c: not cl(c))
+        p.spin("First reply byte", d, "reply", 0, 255, en=on, vis=cl, hexa=True)
+        p.combo("Receive buffer", d, "rx_buf", [(n, f"{n} bytes") for n in (16, 32, 64, 128)],
+                en=on, vis=cl)
         p.info(lambda c: "" if not on(c) else
-               f"{sp}_transfer(), {sp}_transfer_buf().")
+               (f"The interrupt stores each byte from the host and runs the user code "
+                f"{sp}_rx; {sp}_read(), {sp}_available(), {sp}_set_reply() (the byte the host "
+                "gets next). SCK, MOSI and SS come from the host." if cl(c) else
+                f"{sp}_transfer(), {sp}_transfer_buf()."))
         return p
 
     def _twi_page(self, tw):
         T = tw.upper()
-        p = Page(self, T, f"{tw}.c / {tw}.h: {T} (I2C) host.")
+        p = Page(self, T, f"{tw}.c / {tw}.h: {T} (I2C) as host, or as client with a set of "
+                 "registers.")
         d = lambda c: c[tw]                             # noqa: E731
         g, s = self._use(tw)
         p.check(f"Use {T} (takes SDA and SCL of the route)", d, None, get=g, put=s)
         on = lambda c: dx.used(c, tw)                   # noqa: E731
         self._route_combo(p, tw)
+        cl = lambda c: c[tw]["role"] == "client"       # noqa: E731
+        p.combo("Role", d, "role", [("host", "Host (master)"), ("client", "Client (slave)")],
+                en=on)
         p.edit_combo("SCL frequency", d, "freq", (10000, 50000, 100000, 400000, 1000000), "",
-                     en=on)
+                     en=on, vis=lambda c: not cl(c))
+        p.spin("Address (7 bit)", d, "address", 0, 127, en=on, vis=cl, hexa=True)
+        p.spin("Registers", d, "regs", 1, 256, en=on, vis=cl)
         p.check("Internal pull-ups at SDA / SCL (weak: external resistors are better)", d,
                 "pullup", en=on)
-        p.check("Time-out when the bus hangs", d, "timeout", en=on)
+        p.check("Time-out when the bus hangs", d, "timeout", en=on, vis=lambda c: not cl(c))
 
         def info(c):
             if not on(c):
@@ -750,7 +837,14 @@ class DxCodeGenWindow(CodeGenWindow):
                 tip="VREF.ACREF: the same for all comparators")
         p.combo("Hysteresis", d, "hyst", list(dx.AC_HYST), en=on)
         p.check("Inverted output", d, "invert", en=on)
-        p.combo("Interrupt", d, "irq", list(dx.EDGES), en=on)
+        p.combo("Interrupt", d, "irq", list(dx.EDGES),
+                en=lambda c: on(c) and not dx.ac_window_on(c, a))
+        win = lambda c: dx.ac_window_partner(c, a) is not None   # noqa: E731
+        p.check(lambda c: f"Window: {A} is the lower limit, "
+                f"{(dx.ac_window_partner(c, a) or 'ac?').upper()} the upper one", d, "window",
+                en=on, vis=win)
+        p.combo("Window interrupt", d, "win_irq", list(dx.AC_WIN_IRQS),
+                en=lambda c: on(c) and c[a]["window"], vis=win)
         self._route_combo(p, a)
 
         def info(c):
@@ -763,7 +857,12 @@ class DxCodeGenWindow(CodeGenWindow):
             ps = [p_ for p_ in dx.pins_of(c, a)]
             out.append(f"Output at {', '.join(ps)}." if ps else
                        "No output pin (give the AC's output pin the function 'output').")
-            if c[a]["irq"] != "none":
+            if dx.ac_window_on(c, a):
+                out.append(f"{a}_window(): 0 above, 1 inside, 2 below. Give both comparators "
+                           "the same positive input (the signal); the negative inputs are the "
+                           "limits." + (f" The interrupt runs the user code {a}_window."
+                                        if c[a]["win_irq"] != "none" else ""))
+            elif c[a]["irq"] != "none":
                 out.append(f"The interrupt runs the user code {a}.")
             return " ".join(out)
         p.info(info)
@@ -983,11 +1082,12 @@ class DxCodeGenWindow(CodeGenWindow):
         return p
 
     def _page_rtc(self):
-        p = Page(self, "RTC", "rtc.c / rtc.h: the periodic interrupt timer (PIT) of the RTC; "
-                 "it runs in all sleep modes.")
+        p = Page(self, "RTC", "rtc.c / rtc.h: the RTC counter (overflow and compare) and its "
+                 "periodic interrupt timer (PIT); both run in standby, the PIT in power-down "
+                 "too.")
         d = lambda c: c["rtc"]                          # noqa: E731
         g, s = self._use("rtc")
-        p.check("Use the RTC periodic interrupt", d, None, get=g, put=s)
+        p.check("Use the RTC", d, None, get=g, put=s)
         on = lambda c: dx.used(c, "rtc")                # noqa: E731
 
         def put_clock(c, v):
@@ -996,9 +1096,48 @@ class DxCodeGenWindow(CodeGenWindow):
         p.combo("Clock", d, "clock", [("osc32k", "Internal 32.768 kHz (OSC32K)"),
                                       ("xosc32k", "32.768 kHz crystal (XOSC32K)")],
                 put=put_clock, en=on)
-        p.combo("Period", d, "period", list(dx.RTC_PERIODS), en=on)
-        p.check("Interrupt (user code rtc_pit)", d, "irq", en=on)
+        p.section("Periodic interrupt timer (PIT)")
+        p.check("PIT on", d, "pit", en=on)
+        pt = lambda c: on(c) and c["rtc"]["pit"]        # noqa: E731
+        p.combo("Period", d, "period", list(dx.RTC_PERIODS), en=pt)
+        p.check("Interrupt (user code rtc_pit)", d, "irq", en=pt)
+        for k in (0, 1):
+            def get_ev(c, k=k):
+                return c["rtc"]["evgen"][k]
+
+            def put_ev(c, v, k=k):
+                c["rtc"]["evgen"][k] = v
+            p.combo(f"Event output {k} (RTC PIT event {k})", None, None, list(dx.RTC_EVDIVS),
+                    get=get_ev, put=put_ev, en=on, vis=lambda c: dx.feat(c, "evgen") is not None)
+        p.section("Counter")
+        p.check("Counter on", d, "cnt", en=on)
+        ct = lambda c: on(c) and c["rtc"]["cnt"]        # noqa: E731
+        p.combo("Prescaler", d, "presc", [(v, f"/ {v} ({32768 / v:g} Hz)") for v in dx.RTC_PRESC],
+                en=ct)
+        p.spin("Period (PER, counts - 1)", d, "per", 1, 65535, en=ct)
+        p.spin("Compare (CMP)", d, "cmp", 0, 65535, en=ct)
+        p.check("Overflow interrupt (user code rtc_overflow)", d, "ovf_irq", en=ct)
+        p.check("Compare interrupt (user code rtc_compare)", d, "cmp_irq", en=ct)
+        p.info(lambda c: "" if not ct(c) else
+               f"Overflow every {(c['rtc']['per'] + 1) * c['rtc']['presc'] / 32768:.4g} s. "
+               "rtc_count(), rtc_set_compare(). The events RTC OVF / RTC CMP come from the "
+               "counter.")
         return p
+
+
+def _page_nvm(self):
+    p = Page(self, "EEPROM, serial number", "nvm.c / nvm.h: nvm_eeprom_read(), "
+             "nvm_eeprom_write() (only when the byte differs), the block versions, "
+             "nvm_userrow_read(), nvm_serial() (16 bytes, unique per chip), nvm_device_id().")
+    g, s = self._use("nvm")
+    p.check("Use the EEPROM / signature functions", lambda c: c["nvm"], None, get=g, put=s)
+    p.info(lambda c: f"{dx.device_name(c)}: EEPROM "
+           f"{dx.dd.DEVICES.get(dx.device_name(c).rstrip('S').lower(), (0, 0, '?'))[2]} bytes. A write erases and writes one byte (some ms) with the interrupts off "
+           "for the start of it; EEPROM lasts about 100 000 writes per byte. The user row "
+           "is read only here (the programmer writes it). " +
+           ("The AVR EB writes through the EEPROM page buffer (cleared, one byte loaded, "
+            "then erase + write)." if dx.family(c) == "EB" else ""))
+    return p
 
 
 def _page_usb(self):
@@ -1036,6 +1175,7 @@ def _page_usb(self):
 
 
 DxCodeGenWindow._page_usb = _page_usb
+DxCodeGenWindow._page_nvm = _page_nvm
 
 
 def _bind(key):

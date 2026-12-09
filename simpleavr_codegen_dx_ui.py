@@ -415,6 +415,12 @@ class DxCodeGenWindow(CodeGenWindow):
         p.combo("Watchdog", d, "wdt", [("off", "Off"), ("on", "Reset")])
         p.combo("Time-out", d, "wdt_period", list(dx.WDT_PERIODS),
                 en=lambda c: c["system"]["wdt"] != "off")
+        p.section("Sleep")
+        p.combo("Sleep mode", d, "sleep", list(dx.SLEEP_MODES))
+        p.info(lambda c: "system_sleep() sleeps in this mode until an interrupt (it "
+               "enables interrupts). In standby only the parts with RUNSTDBY run; in "
+               "power-down the pin interrupts (both edges / level), the RTC/PIT, the "
+               "watchdog and TWI address match wake it.")
         p.section("Pins and files")
         p.combo("Unused pins", d, "unused", list(dx.UNUSED_MODES))
         p.check("Enable interrupts at the end (sei())", d, "sei")
@@ -541,15 +547,19 @@ class DxCodeGenWindow(CodeGenWindow):
         else:
             p.combo("Clock", d, "clock", [(k, txt) for k, txt, _ in dx.TCB_CLOCKS], en=on)
         split = lambda c: tca and c[t]["mode"] == "split"     # noqa: E731
+        meas = lambda c: c[t]["mode"] in dx.TCB_MEASURE and t.startswith("tcb")  # noqa: E731
         p.spin(lambda c: "Period of WO0..2 (LPER)" if split(c) else
                "NCO increment (CMP)" if dx.tcf_nco(c, t) else
-               "Period (CMP2)" if tcf and c[t]["mode"] == "pwm8" else "Period (TOP)", d,
-               "period", 1, lambda c: dx.timer_max(c, t), en=on, group=True)
+               "Period (CMP2)" if tcf and c[t]["mode"] == "pwm8" else
+               "Time-out (CCMP)" if c[t]["mode"] == "timeout" else
+               "Pulse length (CCMP)" if c[t]["mode"] == "single" else "Period (TOP)", d,
+               "period", 1, lambda c: dx.timer_max(c, t), en=lambda c: on(c) and not meas(c),
+               group=True)
         if tca:
             p.spin("Period of WO3..5 (HPER)", d, "hperiod", 1, 255, en=on, vis=split)
         p.edit_combo("Frequency (sets the period)", lambda c: _FreqProxy(self, t),
                      "freq", (50, 100, 500, 1000, 5000, 10000, 20000, 50000, 100000), " Hz",
-                     en=on)
+                     en=lambda c: on(c) and not meas(c))
         if tca or tce:
             for ch in range(6 if tca else 4):
                 def get(c, ch=ch):
@@ -585,11 +595,50 @@ class DxCodeGenWindow(CodeGenWindow):
         else:
             p.spin("Duty cycle at the start", d, "duty", 0, 100, " %",
                    en=lambda c: on(c) and c[t]["mode"] == "pwm8")
-        p.check("Interrupt each period", d, "irq", en=on)
+        if tca or tce:
+            evs = lambda c: on(c) and not split(c) and dx.ev_channels(c) > 0  # noqa: E731
+            p.section("Event inputs", vis=lambda c: dx.ev_channels(c) > 0)
+            p.combo("Event input A", d, "evact_a", list(dx.EVACT_A), en=evs)
+            p.combo("A reads", d, "ev_ch_a", self._ev_ch_opts,
+                    en=lambda c: evs(c) and c[t]["evact_a"] != "off")
+            p.combo("Event input B", d, "evact_b", list(dx.EVACT_B), en=evs)
+            p.combo("B reads", d, "ev_ch_b", self._ev_ch_opts,
+                    en=lambda c: evs(c) and c[t]["evact_b"] != "off")
+        elif not tcf:
+            evm = lambda c: on(c) and c[t]["mode"] in dx.TCB_EV_MODES   # noqa: E731
+            p.combo("Event input", d, "ev_ch", self._ev_ch_opts, en=evm,
+                    tip="The event system channel whose edges the TCB measures")
+            p.combo("Edge", d, "edge", [(False, "Rising (or: high pulse)"),
+                                        (True, "Falling (or: low pulse)")], en=evm)
+            p.check("Noise filter (4 equal samples)", d, "filter", en=evm)
+        p.check(lambda c: "Interrupt at each measurement" if not (tca or tce or tcf) and
+                c[t]["mode"] in dx.TCB_MEASURE else
+                "Interrupt each period", d, "irq",
+                en=lambda c: on(c) and not (not (tca or tce or tcf) and
+                                            c[t]["mode"] in dx.TCB_MEASURE))
 
         def info(c):
             if not on(c):
                 return ""
+            if not (tca or tce or tcf) and c[t]["mode"] in dx.TCB_EV_MODES:
+                m = c[t]["mode"]
+                ch = c[t]["ev_ch"]
+                gen = c["evsys"]["ch"][ch]["gen"] if ch < dx.ev_channels(c) else "OFF"
+                src = (f"Channel {ch} ({gen.replace('_', ' ')})" if gen != "OFF" else
+                       f"Channel {ch} has no generator yet (Events page)")
+                step = dx.fmt_hz(dx.timer_clock(c, t, self.f_cpu))
+                return (src + f"; one count {step}. " + {
+                    "capt": f"{t}_capture: the count at the edge; {t}_new is set.",
+                    "frq": f"{t}_capture: counts between two edges (period); {t}_new is set.",
+                    "pw": f"{t}_capture: counts of the pulse; {t}_new is set.",
+                    "frqpw": f"{t}_period and {t}_capture (pulse width) in counts; {t}_new "
+                             "is set.",
+                    "timeout": f"The edge restarts the count; at the compare value the "
+                               f"interrupt runs the user code {t}_timeout.",
+                    "single": f"Each edge gives one pulse at WO as long as the compare value; "
+                              f"{t}_set_compare()."}[m] + " The interrupt runs in the user "
+                    "code " + {"timeout": f"{t}_timeout", "single": f"{t}_pulse"}.get(
+                        m, f"{t}_capture") + ".")
             hz = dx.timer_freq(c, t, self.f_cpu)
             outs = ", ".join(f"{dx.FUNCS[f][1].split()[-1]} {p_}"
                              for f, p_ in sorted(dx.funcs_of(c, t).items()))
@@ -612,6 +661,13 @@ class DxCodeGenWindow(CodeGenWindow):
                      f"{'overflow' if tca or tce else 'period'}." if c[t]["irq"] else "."))
         p.info(info)
         return p
+
+    @staticmethod
+    def _ev_ch_opts(c):
+        return [(n, f"Channel {n}" + (f" ({c['evsys']['ch'][n]['gen'].replace('_', ' ')})"
+                                       if c["evsys"]["ch"][n]["gen"] != "OFF" else
+                                       " (no generator yet)"))
+                for n in range(dx.ev_channels(c))]
 
     def _claim_put(self, per, key):
         """put of a setting that changes the pins a peripheral needs."""
@@ -835,9 +891,12 @@ class DxCodeGenWindow(CodeGenWindow):
         p = Page(self, "Event system", lambda c: (
             f"evsys.c / evsys.h: {dx.ev_channels(c)} channels. A channel takes one "
             "generator; users read a channel (a user on one channel only). An event "
-            "output EVOUTx needs its pin (route). The users' own settings (TCA0.EVCTRL, "
-            "ADC0.EVCTRL, ...) go into their user code. evsys_trigger(ch): a software "
-            "event."))
+            "output EVOUTx needs its pin (route). The TCA / TCE event inputs, the TCB "
+            "measurements and the ADC start on an event are set on their own pages and "
+            "listed here: " + (", ".join(f"{u} on channel {n}" for n, u in dx.ev_implied(c))
+                               or "none") + ". evsys_trigger(ch): a software event." +
+            (" A port gives events from two of its pins at most." if dx.feat(c, "evgen")
+             else "")))
         for n in range(10):
             vis = lambda c, n=n: n < dx.ev_channels(c)  # noqa: E731
             p.section(f"Channel {n}", vis=vis)
@@ -890,6 +949,22 @@ class DxCodeGenWindow(CodeGenWindow):
         p.spin(lambda c: "Sample duration (SAMPDUR)" if dx.adc_new(c) else
                "Sample length (SAMPLEN)", d, "samplen", 0, 255, " ADC clocks")
         p.check("Temperature sensor (ADC_CH_TEMP)", d, "temp")
+        def put_start(c, v):
+            c["adc"]["start"] = v
+            chs = [n for n, *_ in dx.adc_channels(c)]
+            if v == "event" and c["adc"]["ev_in"] not in chs and chs:
+                c["adc"]["ev_in"] = chs[0]
+        p.combo("Start", d, "start", list(dx.ADC_STARTS), put=put_start,
+                en=lambda c: dx.ev_channels(c) > 0)
+        ev = lambda c: c["adc"]["start"] == "event"     # noqa: E731
+        p.combo("Event channel", d, "ev_ch", self._ev_ch_opts, vis=ev)
+        p.combo("Input converted at each event", d, "ev_in",
+                lambda c: [(n, f"ADC_CH_{n}") for n, *_ in dx.adc_channels(c)] or
+                [("", "(no ADC input yet)")], vis=ev)
+        p.info(lambda c: "" if not ev(c) else
+               "Each event starts one conversion of this input; the interrupt stores it in "
+               "adc_value, sets adc_new and runs the user code adc_result. adc_read() is not "
+               "generated in this mode.")
         p.info(lambda c: "Not used: no pin is an ADC input." if not on(c) else
                f"ADC clock {dx.fmt_hz(self.f_cpu / dx.adc_div(c, self.f_cpu))} (clock / "
                f"{dx.adc_div(c, self.f_cpu)}). Channels: " +

@@ -522,6 +522,21 @@ def pll_hz(cfg):
     return pll_input_hz(cfg) * int(k["mul"]) / int(k["div"])
 TCB_CLOCKS = (("div1", "Clock / 1", 1), ("div2", "Clock / 2", 2))
 TCB_DIV = {k: d for k, _, d in TCB_CLOCKS}
+# TCB modes with an event input (input capture, measurement, time-out, single shot)
+TCB_EV_MODES = ("capt", "frq", "pw", "frqpw", "timeout", "single")
+TCB_MEASURE = ("capt", "frq", "pw", "frqpw")
+SLEEP_MODES = (("idle", "Idle"), ("stdby", "Standby (peripherals with RUNSTDBY run)"),
+               ("pdown", "Power-down"))
+# the event inputs of TCA / TCE: (EVACTA, EVACTB)
+EVACT_A = (("off", "Off"), ("CNT_POSEDGE", "Count the rising edges (not the clock)"),
+           ("CNT_ANYEDGE", "Count every edge (not the clock)"),
+           ("CNT_HIGHLVL", "Count the clock while the event is high"),
+           ("UPDOWN", "Count the clock, down while the event is high"))
+EVACT_B = (("off", "Off"), ("RESTART_POSEDGE", "Restart at a rising edge"),
+           ("RESTART_ANYEDGE", "Restart at every edge"),
+           ("RESTART_HIGHLVL", "Restart (hold at 0) while the event is high"),
+           ("UPDOWN", "Count down while the event is high"))
+ADC_STARTS = (("soft", "adc_read() (software)"), ("event", "An event (event system)"))
 ADC_REFS = (("vdd", "VDD"), ("1v024", "Internal 1.024 V"), ("2v048", "Internal 2.048 V"),
             ("2v500", "Internal 2.500 V"), ("4v096", "Internal 4.096 V"),
             ("vrefa", "VREFA pin"))
@@ -566,19 +581,21 @@ def _usart_defaults():
 def _timer_defaults(t):
     if t.startswith("tca"):
         return {"on": False, "mode": "pwm", "presc": 1, "period": 23999, "hperiod": 255,
-                "duty": [50] * 6, "irq": False}
+                "duty": [50] * 6, "irq": False, "evact_a": "off", "ev_ch_a": 0,
+                "evact_b": "off", "ev_ch_b": 1}
     if t.startswith("tcd"):
         return {"on": False, "clock": "clkper", "cntpres": 1, "syncpres": 1, "period": 2399,
                 "outputs": "independent", "duty_a": 50, "duty_b": 50, "dead": 0,
                 "irq": False}
     if t.startswith("tce"):
         return {"on": False, "mode": "pwm", "presc": 1, "period": 19999, "duty": [50] * 4,
-                "irq": False, "dti": False, "dead_ls": 4, "dead_hs": 4}
+                "irq": False, "dti": False, "dead_ls": 4, "dead_hs": 4, "evact_a": "off",
+                "ev_ch_a": 0, "evact_b": "off", "ev_ch_b": 1}
     if t.startswith("tcf"):
         return {"on": False, "mode": "frq", "clock": "clkper", "presc": 1, "period": 9999,
                 "irq": False, "duty": [50, 50], "pulse": 1}
     return {"on": False, "mode": "pwm8", "clock": "div2", "period": 255, "duty": 50,
-            "irq": False}
+            "irq": False, "ev_ch": 0, "edge": False, "filter": False}
 
 
 def default_config(target="da28", flash=128, s=False):
@@ -593,10 +610,11 @@ def default_config(target="da28", flash=128, s=False):
                    "xtal_hz": 16_000_000, "extclk_hz": 16_000_000, "pdiv": 1,
                    "f_cpu": 24_000_000, "wdt": "off", "wdt_period": "1KCLK",
                    "clkout": False, "unused": "disable", "sei": True, "main": True,
-                   "vdd_mv": 3300},
+                   "vdd_mv": 3300, "sleep": "idle"},
         "routes": {i.lower(): route_order(target, i)[0] for i in dd.ROUTES[target]},
         "adc": {"ref": "vdd", "aref_mv": 2500, "res": adc_bits(target)[0], "samplen": 0,
-                "accum": 1, "temp": False, "gain": 1},
+                "accum": 1, "temp": False, "gain": 1, "start": "soft", "ev_ch": 0,
+                "ev_in": ""},
         "dac": {"ref": "vdd"},
         "rtc": {"on": False, "clock": "osc32k", "period": 1024, "irq": True},
         "pll": {"src": "oschf", "srcdiv": 1, "mul": 8, "div": 2},   # AVR EB
@@ -821,11 +839,35 @@ def pins_of(cfg, per):
     return [p for p in io_pins(cfg["target"]) if FUNCS[cfg["pins"][p]["func"]][3] == per]
 
 
-def evsys_used(cfg):
-    """The channels in use: [(n, generator, [users])]."""
+def ev_implied(cfg):
+    """[(channel, user)]: the event inputs set on the pages of the users (TCB capture,
+    TCA / TCE event actions, ADC start)."""
     out = []
+    for t in TIMERS:
+        if not (has(cfg, t) and used(cfg, t)):
+            continue
+        k = cfg[t]
+        if t.startswith("tcb") and k["mode"] in TCB_EV_MODES:
+            out.append((int(k["ev_ch"]), f"{t.upper()}CAPT"))
+        if t.startswith(("tca", "tce")) and k["mode"] != "split":
+            if k["evact_a"] != "off":
+                out.append((int(k["ev_ch_a"]), f"{t.upper()}CNTA"))
+            if k["evact_b"] != "off":
+                out.append((int(k["ev_ch_b"]), f"{t.upper()}CNTB"))
+    if used(cfg, "adc") and cfg["adc"]["start"] == "event":
+        out.append((int(cfg["adc"]["ev_ch"]), "ADC0START"))
+    return out
+
+
+def evsys_used(cfg):
+    """The channels in use: [(n, generator, [users])], with the users the pages of the
+    peripherals set (ev_implied)."""
+    out = []
+    extra = {}
+    for n, u in ev_implied(cfg):
+        extra.setdefault(n, []).append(u)
     for n, ch in enumerate(cfg["evsys"]["ch"][:ev_channels(cfg)]):
-        us = list(dict.fromkeys(u for u in ch["users"] if u != "OFF"))
+        us = list(dict.fromkeys([u for u in ch["users"] if u != "OFF"] + extra.get(n, [])))
         if ch["gen"] != "OFF" or us:
             out.append((n, ch["gen"], us))
     return out
@@ -843,6 +885,19 @@ def ev_generators(target, n):
         for p in io_pins(target):
             if p[1] == port[4]:
                 out.append((f"{port}_PIN{p[2]}", f"Pin {p}"))
+    return out
+
+
+def ev_pin_slots(cfg):
+    """AVR DU / EB: {pin generator 'PORTx_PINn': its EVGEN slot 0 / 1 of PORTx} (two per port;
+    a third pin of a port gets no slot)."""
+    out, per = {}, {}
+    for _, gen, _ in evsys_used(cfg):
+        if gen.startswith("PORT") and "_PIN" in gen and gen not in out:
+            k = per.setdefault(gen[:5], 0)
+            per[gen[:5]] = k + 1
+            if k < 2:
+                out[gen] = k
     return out
 
 
@@ -1238,7 +1293,13 @@ def timer_modes(t):
                 ("split", "Split: two 8 bit PWM timers (WO0..2, WO3..5)"),
                 ("timer", "Timer (normal, TOP = PER)"))
     return (("pwm8", "8 bit PWM (period CCMPL, duty CCMPH)"),
-            ("timer", "Periodic interrupt (16 bit, TOP = CCMP)"))
+            ("timer", "Periodic interrupt (16 bit, TOP = CCMP)"),
+            ("capt", "Input capture: the count at each event edge"),
+            ("frq", "Frequency measurement: the period between edges"),
+            ("pw", "Pulse width measurement"),
+            ("frqpw", "Period and pulse width"),
+            ("timeout", "Time-out: interrupt when the event is late"),
+            ("single", "Single shot: a pulse at WO at each event"))
 
 
 def adc_channels(cfg):
@@ -1487,6 +1548,18 @@ def check(cfg, f_cpu=None):
         if c["mode"] == "timer" and pins_of(cfg, t):
             out.append(("warning", f"{T}: in timer mode the outputs "
                         f"({', '.join(pins_of(cfg, t))}) stay low."))
+        if t.startswith("tcb") and c["mode"] in TCB_MEASURE + ("timeout",) and \
+                pins_of(cfg, t):
+            out.append(("warning", f"{T}: in this mode WO ({', '.join(pins_of(cfg, t))}) "
+                        "is not driven (only 8 bit PWM and single shot drive it)."))
+        if t.startswith(("tca", "tce")) and c["mode"] == "split" and \
+                (c["evact_a"] != "off" or c["evact_b"] != "off"):
+            out.append(("error", f"{T}: the event inputs work in the normal (single) mode "
+                        "only, not in split mode."))
+        if t.startswith(("tca", "tce")) and c["evact_a"] == "UPDOWN" and \
+                c["evact_b"] == "UPDOWN":
+            out.append(("error", f"{T}: up / down from both event inputs is not "
+                        "possible."))
         if t.startswith("tca"):
             hi = [p for f, p in funcs_of(cfg, t).items() if f[-1] in "345"]
             if hi and c["mode"] != "split":
@@ -1595,6 +1668,23 @@ def check(cfg, f_cpu=None):
                         "filter."))
         if k["clock"] == "IN2" and k["in"][2] != "MASK":
             out.append(("warning", f"{L}: with IN2 as its clock, input 2 is masked."))
+    # event inputs set on the peripherals' pages
+    for n, u in ev_implied(cfg):
+        if u not in dd.EV_USERS[tg]:
+            out.append(("error", f"The {device_name(cfg)} has no event user {u}."))
+        if not 0 <= n < ev_channels(cfg):
+            out.append(("error", f"{u}: event channel {n} does not exist (0 .. "
+                        f"{ev_channels(cfg) - 1})."))
+        elif cfg["evsys"]["ch"][n]["gen"] == "OFF":
+            out.append(("warning", f"{u} listens to event channel {n}, which has no "
+                        "generator: choose one on the Event system page."))
+    a = cfg["adc"]
+    if used(cfg, "adc") and a["start"] == "event" and \
+            a["ev_in"] not in [n for n, _ in adc_channels(cfg)]:
+        out.append(("error", "ADC: the input converted at each event is not one of its "
+                    "channels."))
+    if s["sleep"] not in dict(SLEEP_MODES):
+        out.append(("error", "Sleep: the mode is not possible."))
     # event system
     seen = {}
     for n, gen, users in evsys_used(cfg):
@@ -1602,6 +1692,9 @@ def check(cfg, f_cpu=None):
             out.append(("warning", f"Event channel {n}: users, but no generator."))
         if gen.startswith("PORT") and gen.split("_PIN")[0][4] not in ports(tg):
             out.append(("error", f"Event channel {n}: no {gen} on this chip."))
+        elif gen.startswith("PORT") and feat(cfg, "evgen") and gen not in ev_pin_slots(cfg):
+            out.append(("error", f"Event channel {n}: {gen.replace('_PIN', ' pin ')}: "
+                        f"a port gives events from two pins at most."))
         for u in users:
             seen.setdefault(u, []).append(n)
             if u.startswith("EVSYSEVOUT"):
@@ -1722,7 +1815,10 @@ class _Gen:
              "#ifndef F_CPU", f"#define F_CPU {self.f}UL            /* the project sets it "
              "(-DF_CPU) */", "#endif", "",
              "/* clocks, then the pins and the peripherals; interrupts on */",
-             "void system_init(void);"]
+             "void system_init(void);",
+             f"/* sleeps ({dict(SLEEP_MODES).get(s['sleep'], '').split(' (')[0]}) until "
+             "an interrupt wakes the CPU; turns the interrupts on */",
+             "void system_sleep(void);"]
         if s["wdt"] != "off":
             h += ["/* the watchdog: call it more often than its time-out */",
                   "static inline void system_wdt_reset(void)",
@@ -1794,7 +1890,13 @@ class _Gen:
         cc += _ub("init")
         if s["sei"]:
             cc.append("    sei();")
-        cc += ["}", ""] + _ub("functions", "") + [""]
+        sm = s["sleep"].upper() if s["sleep"] in dict(SLEEP_MODES) else "IDLE"
+        cc += ["}", "", "void system_sleep(void)", "{",
+               f"    SLPCTRL.CTRLA = SLPCTRL_SMODE_{sm}_gc | SLPCTRL_SEN_bm;",
+               "    sei();                          /* the next instruction still runs */",
+               "    __asm__ __volatile__(\"sleep\");",
+               f"    SLPCTRL.CTRLA = SLPCTRL_SMODE_{sm}_gc;   /* sleep off again */", "}",
+               ""] + _ub("functions", "") + [""]
         return hdr, "\n".join(cc)
 
     # ── gpio ──
@@ -2138,6 +2240,22 @@ class _Gen:
                     h += [f"void {t}_set_duty(uint8_t percent);",
                           f"static inline void {t}_set_compare(uint8_t value) {{ "
                           f"{T}.CCMPH = value; }}"]
+                if k["mode"] in TCB_MEASURE:
+                    clk = timer_clock(self.c, t, self.f)
+                    h += [f"#define {T}_CLOCK_HZ {int(clk)}UL   /* counts per second */",
+                          "/* the last result (" + {
+                              "capt": "the count at the event edge",
+                              "frq": "the period: frequency = " + T + "_CLOCK_HZ / it",
+                              "pw": "the pulse width in counts",
+                              "frqpw": "the pulse width; " + t + "_period the period"}[
+                              k["mode"]] + "); the interrupt sets " + t + "_new */",
+                          f"extern volatile uint16_t {t}_capture;"] + \
+                        ([f"extern volatile uint16_t {t}_period;"]
+                         if k["mode"] == "frqpw" else []) + \
+                        [f"extern volatile uint8_t {t}_new;"]
+                if k["mode"] in ("single", "timeout"):
+                    h.append(f"static inline void {t}_set_compare(uint16_t value) {{ "
+                             f"{T}.CCMP = value; }}")
                 h += [f"static inline void {t}_start(void) {{ {T}.CTRLA |= TCB_ENABLE_bm; }}",
                       f"static inline void {t}_stop(void) {{ {T}.CTRLA &= "
                       "(uint8_t)~TCB_ENABLE_bm; }", ""]
@@ -2174,6 +2292,7 @@ class _Gen:
         cc.append(f"    {T}.SINGLE.CTRLB = {' | '.join(b)};")
         if k["irq"]:
             cc.append(f"    {T}.SINGLE.INTCTRL = TCA_SINGLE_OVF_bm;")
+        cc += self._evact(t, k, f"{T}.SINGLE.EVCTRL", "TCA_SINGLE")
         cc += [f"    {T}.SINGLE.CTRLA = TCA_SINGLE_CLKSEL_DIV{k['presc']}_gc | "
                "TCA_SINGLE_ENABLE_bm;"] + _ub(f"{t}_init") + ["}", "",
                f"void {t}_set_compare(uint8_t ch, uint16_t value)", "{",
@@ -2230,6 +2349,20 @@ class _Gen:
                 _ub(f"{t}_underflow") + ["}", ""]
         return cc
 
+    def _evact(self, t, k, reg, pre):
+        """The event inputs A / B of a TCA (single mode) or TCE."""
+        bits, txt = [], []
+        for x, opts in (("a", EVACT_A), ("b", EVACT_B)):
+            act = k[f"evact_{x}"]
+            if act == "off":
+                continue
+            X = x.upper()
+            bits += [f"{pre}_CNT{X}EI_bm", f"{pre}_EVACT{X}_{act}_gc"]
+            txt.append(f"{X}: channel {k[f'ev_ch_{x}']}, {dict(opts)[act].lower()}")
+        if not bits:
+            return []
+        return [f"    {reg} = {' | '.join(bits)};   /* events {'; '.join(txt)} */"]
+
     def _tce(self, t, k):
         c = self.c
         T = t.upper()
@@ -2265,6 +2398,7 @@ class _Gen:
                    if chans else "    WEX0.CTRLA = WEX_INMX_DIRECT_gc;"]
         if k["irq"]:
             cc.append(f"    {T}.INTCTRL = TCE_OVF_bm;")
+        cc += self._evact(t, k, f"{T}.EVCTRL", "TCE")
         cc += [f"    {T}.CTRLA = TCE_CLKSEL_DIV{k['presc']}_gc | TCE_ENABLE_bm;"] + \
             _ub(f"{t}_init") + ["}", "",
                f"void {t}_set_compare(uint8_t ch, uint16_t value)", "{",
@@ -2410,7 +2544,9 @@ class _Gen:
         fs = funcs_of(c, t)
         hz = timer_freq(c, t, self.f)
         cc = [f"void {t}_init(void)", "{"] + _route_lines(c, T)
-        if k["mode"] == "pwm8":
+        mode = k["mode"]
+        measure = mode in TCB_MEASURE
+        if mode == "pwm8":
             if fs:
                 cc += _dirset(sorted(fs.values()))
             duty = round(k["duty"] * (k["period"] + 1) / 100)
@@ -2418,10 +2554,25 @@ class _Gen:
                    f"    {T}.CCMPH = {min(duty, 255)};   /* {k['duty']} % */",
                    f"    {T}.CTRLB = TCB_CNTMODE_PWM8_gc" + (" | TCB_CCMPEN_bm;" if fs
                                                               else ";")]
+        elif mode in TCB_EV_MODES:
+            clk = timer_clock(c, t, self.f)
+            if mode == "single" and fs:
+                cc += _dirset(sorted(fs.values()))
+            if mode in ("single", "timeout"):
+                cc.append(f"    {T}.CCMP = {k['period']};   /* " + (
+                    "the pulse" if mode == "single" else "the time-out") +
+                    f": {k['period'] / clk * 1e6:.6g} us */")
+            edge = "falling" if k["edge"] else "rising"
+            ev = ["TCB_CAPTEI_bm"] + (["TCB_EDGE_bm"] if k["edge"] else []) + \
+                (["TCB_FILTER_bm"] if k["filter"] else [])
+            cc += [f"    {T}.EVCTRL = {' | '.join(ev)};   /* event channel {k['ev_ch']}, "
+                   f"{edge} edge" + (", noise filter" if k["filter"] else "") + " */",
+                   f"    {T}.CTRLB = TCB_CNTMODE_{mode.upper()}_gc" +
+                   (" | TCB_CCMPEN_bm;" if mode == "single" and fs else ";")]
         else:
             cc += [f"    {T}.CCMP = {k['period']};   /* {fmt_hz(hz)} */",
                    f"    {T}.CTRLB = TCB_CNTMODE_INT_gc;"]
-        if k["irq"]:
+        if k["irq"] or measure:
             cc.append(f"    {T}.INTCTRL = TCB_CAPT_bm;")
         cc += [f"    {T}.CTRLA = TCB_CLKSEL_{k['clock'].upper()}_gc | TCB_ENABLE_bm;"] + \
             _ub(f"{t}_init") + ["}", ""]
@@ -2429,9 +2580,23 @@ class _Gen:
             cc += [f"void {t}_set_duty(uint8_t percent)", "{",
                    f"    {T}.CCMPH = (uint8_t)(((uint16_t){T}.CCMPL + 1) * percent / 100);",
                    "}", ""]
-        if k["irq"]:
+        if measure:
+            res = {"capt": [f"    {t}_capture = {T}.CCMP;   /* the count at the edge */"],
+                   "frq": [f"    {t}_capture = {T}.CCMP;   /* the period in counts */"],
+                   "pw": [f"    {t}_capture = {T}.CCMP;   /* the pulse width in counts */"],
+                   "frqpw": [f"    {t}_period = {T}.CNT;   /* the period in counts */",
+                             f"    {t}_capture = {T}.CCMP;   /* the pulse width in counts */"]
+                   }[mode]
+            cc = [f"volatile uint16_t {t}_capture;"] + \
+                ([f"volatile uint16_t {t}_period;"] if mode == "frqpw" else []) + \
+                [f"volatile uint8_t {t}_new;", ""] + cc
+            cc += [f"ISR({T}_INT_vect)", "{"] + res + [f"    {T}.INTFLAGS = TCB_CAPT_bm;",
+                                                    f"    {t}_new = 1;"] + \
+                _ub(f"{t}_capture") + ["}", ""]
+        elif k["irq"]:
             cc += [f"ISR({T}_INT_vect)", "{", f"    {T}.INTFLAGS = TCB_CAPT_bm;"] + \
-                _ub(f"{t}_period") + ["}", ""]
+                _ub(f"{t}_timeout" if mode == "timeout" else f"{t}_pulse" if mode == "single"
+                    else f"{t}_period") + ["}", ""]
         return cc
 
     # ── ADC ──
@@ -2452,10 +2617,17 @@ class _Gen:
              (f" (the mean of {acc} samples)" if acc > 1 else "") + " */",
              "uint16_t adc_read(uint8_t ch);", "/* the same in mV */",
              "uint16_t adc_read_mv(uint8_t ch);"]
+        ev = a["start"] == "event"
+        if ev:
+            h = h[:-5] + self._adc_ev_h(bits, acc)
         hdr = _header("adc.h", f"ADC0: {bits} bit, reference "
                       f"{dict(ADC_REFS)[a['ref']]}", h)
-        cc = _head("adc.c", f"ADC0: {bits} bit, single ended") + \
-            ["#include <avr/io.h>", '#include "adc.h"', ""] + _ub("includes", "") + [""]
+        cc = _head("adc.c", f"ADC0: {bits} bit, single ended" + (
+            f", started by event channel {a['ev_ch']}" if ev else "")) + \
+            ["#include <avr/io.h>"] + (["#include <avr/interrupt.h>"] if ev else []) + \
+            ['#include "adc.h"', ""] + _ub("includes", "") + [""]
+        if ev:
+            cc += ["volatile uint16_t adc_value;", "volatile uint8_t adc_new;", ""]
         cc += ["void adc_init(void)", "{",
                f"    VREF.ADC0REF = VREF_REFSEL_{REF_GC[a['ref']]}_gc;",
                f"    ADC0.CTRLC = ADC_PRESC_DIV{div}_gc;   /* ADC clock "
@@ -2463,7 +2635,18 @@ class _Gen:
                f"    ADC0.SAMPCTRL = {int(a['samplen'])};",
                "    ADC0.CTRLB = " + (f"ADC_SAMPNUM_ACC{acc}_gc;" if acc > 1 else
                                      "ADC_SAMPNUM_NONE_gc;"),
-               f"    ADC0.CTRLA = ADC_RESSEL_{bits}BIT_gc | ADC_ENABLE_bm;"] + _ub("init") + \
+               f"    ADC0.CTRLA = ADC_RESSEL_{bits}BIT_gc | ADC_ENABLE_bm;"]
+        if ev:
+            cc += [f"    ADC0.MUXPOS = ADC_CH_{a['ev_in']};",
+                   "    ADC0.INTCTRL = ADC_RESRDY_bm;",
+                   f"    ADC0.EVCTRL = ADC_STARTEI_bm;   /* a conversion at each event of "
+                   f"channel {a['ev_ch']} */"] + _ub("init") + \
+                ["}", "", "ISR(ADC0_RESRDY_vect)", "{",
+                 "    adc_value = (uint16_t)(ADC0.RES" + (f" / {acc}" if acc > 1 else "") +
+                 ");   /* reading RES clears the flag */", "    adc_new = 1;"] + \
+                _ub("adc_result") + ["}", ""] + _ub("functions", "") + [""]
+            return hdr, "\n".join(cc)
+        cc += _ub("init") + \
             ["}", "", "uint16_t adc_read(uint8_t ch)", "{", "    ADC0.MUXPOS = ch;",
              "    ADC0.COMMAND = ADC_STCONV_bm;", "    while (!(ADC0.INTFLAGS & ADC_RESRDY_bm))",
              "        ;", "    return (uint16_t)(ADC0.RES" +
@@ -2472,6 +2655,19 @@ class _Gen:
              f"    return (uint16_t)((uint32_t)adc_read(ch) * ADC_VREF_MV >> {bits});", "}", ""] + \
             _ub("functions", "") + [""]
         return hdr, "\n".join(cc)
+
+    def _adc_ev_h(self, bits, acc, gain=1):
+        a = self.c["adc"]
+        return ["void adc_init(void);",
+                f"/* the last result of ADC_CH_{a['ev_in']} (0 .. {(1 << bits) - 1}" +
+                (f", the mean of {acc} samples" if acc > 1 else "") +
+                f"); an event of channel {a['ev_ch']} starts each conversion, the interrupt "
+                "sets adc_new */",
+                "extern volatile uint16_t adc_value;", "extern volatile uint8_t adc_new;",
+                "/* adc_value in mV" + (" (at the input)" if gain > 1 else "") + " */",
+                "static inline uint16_t adc_value_mv(void)", "{",
+                "    return (uint16_t)((uint32_t)adc_value * ADC_VREF_MV" +
+                (" / ADC_GAIN" if gain > 1 else "") + f" >> {bits});", "}"]
 
     def _adc_new(self):
         """The ADC of the AVR DU / EB: COMMAND starts a conversion in a MODE, RESULT."""
@@ -2494,11 +2690,18 @@ class _Gen:
              (f", gain {gain}" if gain > 1 else "") + " */",
              "uint16_t adc_read(uint8_t ch);", "/* the same in mV (at the input) */",
              "uint16_t adc_read_mv(uint8_t ch);"]
+        ev = a["start"] == "event"
+        if ev:
+            h = h[:-5] + self._adc_ev_h(bits, acc, gain)
         hdr = _header("adc.h", f"ADC0: {bits} bit, reference "
                       f"{dict(ADC_REFS)[a['ref']]}", h)
         cc = _head("adc.c", f"ADC0: {bits} bit, single ended" +
-                   (f", PGA gain {gain}" if gain > 1 else "")) + \
-            ["#include <avr/io.h>", '#include "adc.h"', ""] + _ub("includes", "") + [""]
+                   (f", PGA gain {gain}" if gain > 1 else "") +
+                   (f", started by event channel {a['ev_ch']}" if ev else "")) + \
+            ["#include <avr/io.h>"] + (["#include <avr/interrupt.h>"] if ev else []) + \
+            ['#include "adc.h"', ""] + _ub("includes", "") + [""]
+        if ev:
+            cc += ["volatile uint16_t adc_value;", "volatile uint8_t adc_new;", ""]
         cc += ["void adc_init(void)", "{"]
         if feat(c, "vref_adc"):
             cc.append(f"    VREF.ADC0REF = VREF_REFSEL_{REF_GC[a['ref']]}_gc;")
@@ -2512,7 +2715,18 @@ class _Gen:
         if gain > 1:
             cc.append(f"    ADC0.PGACTRL = ADC_GAIN_{gain}X_gc | ADC_PGABIASSEL_100PCT_gc | "
                       "ADC_PGAEN_bm;")
-        cc += ["    ADC0.CTRLA = ADC_ENABLE_bm;"] + _ub("init") + \
+        cc += ["    ADC0.CTRLA = ADC_ENABLE_bm;"]
+        if ev:
+            cc += [f"    ADC0.MUXPOS = ADC_CH_{a['ev_in']}{via};",
+                   "    ADC0.INTCTRL = ADC_RESRDY_bm;",
+                   f"    ADC0.COMMAND = ADC_MODE_{mode}_gc | ADC_START_EVENT_TRIGGER_gc;   /* a "
+                   f"conversion at each event of channel {a['ev_ch']} */"] + _ub("init") + \
+                ["}", "", "ISR(ADC0_RESRDY_vect)", "{",
+                 "    adc_value = (uint16_t)(ADC0.RESULT" + (f" / {acc}" if acc > 1 else "") +
+                 ");", "    ADC0.INTFLAGS = ADC_RESRDY_bm;", "    adc_new = 1;"] + \
+                _ub("adc_result") + ["}", ""] + _ub("functions", "") + [""]
+            return hdr, "\n".join(cc)
+        cc += _ub("init") + \
             ["}", "", "uint16_t adc_read(uint8_t ch)", "{",
              f"    ADC0.MUXPOS = ch{via};",
              "    ADC0.INTFLAGS = ADC_RESRDY_bm;",
@@ -2720,8 +2934,19 @@ class _Gen:
             ps = pins_of(c, eo)
             if ps and has_route(c, eo):
                 cc += _route_lines(c, eo.upper()) + _dirset(ps)
+        ev = feat(c, "evgen")
+        if ev:                                  # AVR DU / EB: the pins through PORTx.EVGENCTRLA
+            sel = {}
+            for gen, k in ev_pin_slots(c).items():
+                sel.setdefault(gen[:5], []).append(f"PORT_EVGEN{k}SEL_PIN{gen[-1]}_gc")
+            for port, v in sel.items():
+                cc.append(f"    {port}.EVGENCTRLA = {' | '.join(v)};")
         for n, gen, users in chans:
-            if gen != "OFF":
+            if gen != "OFF" and ev:
+                if gen.startswith("PORT") and "_PIN" in gen:
+                    gen = f"{gen[:5]}_{ev}{ev_pin_slots(c).get(gen, 0)}"
+                cc.append(f"    EVSYS.CHANNEL{n} = EVSYS_CHANNEL_{gen}_gc;")
+            elif gen != "OFF":
                 cc.append(f"    EVSYS.CHANNEL{n} = EVSYS_CHANNEL{n}_{gen}_gc;")
             for u in users:
                 cc.append(f"    EVSYS.USER{u} = EVSYS_USER_CHANNEL{n}_gc;")

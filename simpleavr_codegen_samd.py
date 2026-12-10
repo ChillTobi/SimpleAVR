@@ -5,7 +5,8 @@ The header pins of the board (D0.., A0.., AREF; the Zero's ICSP and LED pins) ge
 function: unused, GPIO, an external interrupt (EIC), the board's serial port Serial1, its
 SPI and I2C pins (each on the SERCOM the board wires them to), a PWM output of TCC0 / TCC1
 / TCC2 / TC3 / TC4 / TC5, an ADC input, the DAC output (A0) or the ADC reference (AREF). The peripherals get their settings; generate()
-turns that into C files for the CMSIS headers of the SAM D21 device pack ("sam.h"):
+turns that into C files for the CMSIS headers of the SAM D21 device pack ("sam.h"; the
+register names of Atmel's packs 1.x and Arduino, or of Microchip's packs 3.x):
 board.h, system.c/h (clocks: 48 MHz from the board's 32.768 kHz crystal, SysTick, watchdog),
 gpio.c/h (with the EIC), uart.c/h, spi.c/h, i2c.c/h, timer.c/h, adc.c/h, dac.c/h and, when
 asked for, main.c.
@@ -468,7 +469,7 @@ def default_config(target="mkrwifi1010"):
     cfg = {
         "version": 1, "arch": ARCH, "target": target, "pins": pins,
         "system": {"clock": "dfll", "f_cpu": 48_000_000, "systick": True, "wdt": "off",
-                   "wdt_period": 9, "main": True},
+                   "wdt_period": 9, "main": True, "headers": "auto", "found_headers": None},
         "uart": {"on": False, "baud": 115200, "bits": 8, "parity": "none", "stop": 1,
                  "rx_irq": True, "rx_buf": 64, "stdio": True, "rx_pull": True,
                  "sercom": None},
@@ -1038,6 +1039,109 @@ def _clock_lines(gclk_id, apb=None, ind="    "):
 
 
 INCLUDES = ('"sam.h"',)
+
+# ── the two header styles of the SAM D21 device packs ──
+# "asf": Atmel's (Studio 7's SAMD21_DFP 1.x, Arduino's CMSIS-Atmel): PORT->Group[0].OUT.reg,
+#        SERCOM0->USART.CTRLA.bit.ENABLE, bit names as values (SERCOM_USART_CTRLA_ENABLE)
+# "dfp3": Microchip's (SAMD21_DFP 3.x, MPLAB X): PORT_REGS->GROUP[0].PORT_OUT,
+#        SERCOM0_REGS->USART.SERCOM_CTRLA, bit names as masks (SERCOM_USART_CTRLA_ENABLE_Msk)
+# The generator writes "asf"; to_dfp3() turns that into "dfp3".
+HEADER_STYLES = (("auto", "Automatic"), ("asf", "Atmel (pack 1.x, Arduino)"),
+                 ("dfp3", "Microchip (pack 3.x)"))
+_INST = r"(PORT|GCLK|PM|SYSCTRL|NVMCTRL|WDT|EIC|ADC|DAC|TCC[0-2]|TC[3-5]|SERCOM[0-5])"
+_ACCESS = re.compile(r"\b" + _INST + r"->(?:Group\[([^\]]+)\]\.)?(?:(USART|SPI|I2CM|COUNT16)\.)?"
+                     r"([A-Z][A-Z0-9]*)(\[[^\]]+\])?\.(?:reg\b|bit\.([A-Z][A-Z0-9_]*))")
+# the bit names that are single-bit fields in the "dfp3" headers (there: a macro with a
+# value; the bit itself is NAME_Msk); taken from SAMD21_DFP 3.9 for the names this
+# generator writes
+DFP3_FIELDS = frozenset("""
+ADC_CTRLA_ENABLE ADC_INTFLAG_RESRDY ADC_SWTRIG_START DAC_CTRLA_ENABLE DAC_CTRLB_EOEN
+EIC_CTRL_ENABLE GCLK_CLKCTRL_CLKEN GCLK_CTRL_SWRST GCLK_GENCTRL_DIVSEL GCLK_GENCTRL_GENEN
+GCLK_GENCTRL_IDC GCLK_STATUS_SYNCBUSY PM_AHBMASK_USB PM_APBBMASK_USB PM_APBCMASK_ADC
+PM_APBCMASK_DAC PM_APBCMASK_SERCOM0 PM_APBCMASK_SERCOM1 PM_APBCMASK_SERCOM2
+PM_APBCMASK_SERCOM3 PM_APBCMASK_SERCOM4 PM_APBCMASK_SERCOM5 PM_APBCMASK_TC3 PM_APBCMASK_TC4
+PM_APBCMASK_TC5 PM_APBCMASK_TCC0 PM_APBCMASK_TCC1 PM_APBCMASK_TCC2 PORT_PINCFG_DRVSTR
+PORT_PINCFG_INEN PORT_PINCFG_PMUXEN PORT_PINCFG_PULLEN SERCOM_I2CM_CTRLA_ENABLE
+SERCOM_I2CM_CTRLA_SWRST SERCOM_I2CM_CTRLB_ACKACT SERCOM_I2CM_INTFLAG_MB
+SERCOM_I2CM_INTFLAG_SB SERCOM_I2CM_STATUS_ARBLOST SERCOM_I2CM_STATUS_BUSERR
+SERCOM_I2CM_STATUS_RXNACK SERCOM_SPI_CTRLA_CPHA SERCOM_SPI_CTRLA_CPOL SERCOM_SPI_CTRLA_DORD
+SERCOM_SPI_CTRLA_ENABLE SERCOM_SPI_CTRLA_SWRST SERCOM_SPI_CTRLB_RXEN SERCOM_SPI_INTFLAG_DRE
+SERCOM_SPI_INTFLAG_RXC SERCOM_USART_CTRLA_DORD SERCOM_USART_CTRLA_ENABLE
+SERCOM_USART_CTRLA_SWRST SERCOM_USART_CTRLB_PMODE SERCOM_USART_CTRLB_RXEN
+SERCOM_USART_CTRLB_SBMODE SERCOM_USART_CTRLB_TXEN SERCOM_USART_INTENSET_DRE
+SERCOM_USART_INTENSET_ERROR SERCOM_USART_INTENSET_RXC SERCOM_USART_INTENSET_TXC
+SERCOM_USART_INTFLAG_DRE SERCOM_USART_INTFLAG_ERROR SERCOM_USART_INTFLAG_RXC
+SERCOM_USART_INTFLAG_TXC SYSCTRL_DFLLCTRL_ENABLE SYSCTRL_DFLLCTRL_MODE
+SYSCTRL_DFLLCTRL_QLDIS SYSCTRL_DFLLCTRL_WAITLOCK SYSCTRL_PCLKSR_DFLLLCKC
+SYSCTRL_PCLKSR_DFLLLCKF SYSCTRL_PCLKSR_DFLLRDY SYSCTRL_PCLKSR_XOSC32KRDY
+SYSCTRL_VREF_BGOUTEN SYSCTRL_VREF_TSEN SYSCTRL_XOSC32K_EN32K SYSCTRL_XOSC32K_XTALEN
+TCC_CTRLA_ENABLE TCC_CTRLA_SWRST TCC_INTENCLR_MC0 TCC_INTENCLR_MC1 TCC_INTENCLR_MC2
+TCC_INTENCLR_MC3 TCC_INTENCLR_OVF TCC_INTENSET_MC0 TCC_INTENSET_MC1 TCC_INTENSET_MC2
+TCC_INTENSET_MC3 TCC_INTENSET_OVF TCC_INTFLAG_MC0 TCC_INTFLAG_MC1 TCC_INTFLAG_MC2
+TCC_INTFLAG_MC3 TCC_INTFLAG_OVF TCC_SYNCBUSY_CC0 TCC_SYNCBUSY_CC1 TCC_SYNCBUSY_CC2
+TCC_SYNCBUSY_CC3 TCC_SYNCBUSY_CCB0 TCC_SYNCBUSY_CCB1 TCC_SYNCBUSY_CCB2 TCC_SYNCBUSY_CCB3
+TC_CTRLA_ENABLE TC_CTRLA_SWRST TC_INTENCLR_MC0 TC_INTENCLR_MC1 TC_INTENCLR_OVF
+TC_INTENSET_MC0 TC_INTENSET_MC1 TC_INTENSET_OVF TC_INTFLAG_MC0 TC_INTFLAG_MC1 TC_INTFLAG_OVF
+WDT_CTRL_ENABLE
+""".split())
+
+
+def header_style(cfg):
+    """'asf' or 'dfp3': the settings' style, for 'auto' the one found in the device pack."""
+    st = cfg["system"].get("headers", "auto")
+    if st == "auto":
+        st = cfg["system"].get("found_headers") or "asf"
+    return st if st in ("asf", "dfp3") else "asf"
+
+
+def detect_header_style(include_dir):
+    """'asf' / 'dfp3' of a device pack's include folder (None when it is not known)."""
+    import os
+    f = os.path.join(include_dir or "", "component", "port.h")
+    try:
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            t = fh.read()
+    except OSError:
+        return None
+    if "port_registers_t" in t:
+        return "dfp3"
+    if "PortGroup" in t:
+        return "asf"
+    return None
+
+
+def to_dfp3(text):
+    """C code for the "asf" headers in the style of the "dfp3" headers."""
+    def base(m):
+        inst, group, mode, reg, idx = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
+        mod = re.sub(r"\d", "", inst)
+        out = f"{inst}_REGS->"
+        if group is not None:
+            out += f"GROUP[{group}]."
+        if mode:
+            out += f"{mode}."
+        out += f"{mod}_{reg}{idx or ''}"
+        mp = f"SERCOM_{mode}" if mod == "SERCOM" else mod
+        return out, f"{mp}_{reg}_{m.group(6)}" if m.group(6) else None
+    # writes of a bit field: X.bit.F = v;
+    wr = re.compile(_ACCESS.pattern + r"\s*=\s*([^;]+);")
+
+    def write(m):
+        b, f = base(m)
+        if f is None:
+            return m.group(0)
+        v = m.group(7).strip()
+        return f"{b} = ({b} & ~{f}_Msk) | {f}({v});"
+    text = wr.sub(write, text)
+
+    def access(m):
+        b, f = base(m)
+        return b if f is None else f"(({b} & {f}_Msk) >> {f}_Pos)"
+    text = _ACCESS.sub(access, text)
+    # the single-bit names used as values
+    return re.sub(r"\b([A-Z][A-Z0-9_]+)\b(?!\s*\(|_)",
+                  lambda m: m.group(1) + "_Msk" if m.group(1) in DFP3_FIELDS else m.group(1),
+                  text)
 
 
 def _newlib_lines(putc, getc, rx):
@@ -1768,12 +1872,13 @@ class _Gen:
                "void adc_init(void)", "{"] + _clock_lines("ADC", ("APBCMASK", "PM_APBCMASK_ADC")) + \
             _mux_lines(c, items) + \
             ["    /* the factory calibration */",
-             "    uint32_t bias = (*((uint32_t *)ADC_FUSES_BIASCAL_ADDR) & "
-             "ADC_FUSES_BIASCAL_Msk) >> ADC_FUSES_BIASCAL_Pos;",
-             "    uint32_t lin = (*((uint32_t *)ADC_FUSES_LINEARITY_0_ADDR) & "
-             "ADC_FUSES_LINEARITY_0_Msk) >> ADC_FUSES_LINEARITY_0_Pos;",
-             "    lin |= ((*((uint32_t *)ADC_FUSES_LINEARITY_1_ADDR) & "
-             "ADC_FUSES_LINEARITY_1_Msk) >> ADC_FUSES_LINEARITY_1_Pos) << 5;",
+             "    /* the factory calibration (NVM software calibration row: OTP4 at "
+             "0x806020) */",
+             "    uint32_t otp0 = *(const volatile uint32_t *)0x00806020UL;",
+             "    uint32_t otp1 = *(const volatile uint32_t *)0x00806024UL;",
+             "    uint32_t bias = (otp1 >> 3) & 0x07;           /* ADC_BIASCAL */",
+             "    uint32_t lin = ((otp0 >> 27) & 0x1F) | ((otp1 & 0x07) << 5);   /* "
+             "ADC_LINEARITY */",
              "    ADC->CALIB.reg = ADC_CALIB_BIAS_CAL(bias) | ADC_CALIB_LINEARITY_CAL(lin);",
              "",
              f"    ADC->CTRLB.reg = ADC_CTRLB_PRESCALER_DIV{div} | ADC_CTRLB_RESSEL_{res};   "
@@ -2332,4 +2437,6 @@ def generate(cfg, f_cpu=None, lang="c"):
         files[f"{m}.h"], files[f"{m}.c"] = getattr(g, m)()
     if cfg["system"]["main"]:
         files["main.c"] = g.main(mods)
+    if header_style(cfg) == "dfp3":
+        files = {n: to_dfp3(t) for n, t in files.items()}
     return files

@@ -65,9 +65,22 @@ class SamdCodeGenWindow(CodeGenWindow):
             target = "zero"
         fresh = not os.path.exists(self.path)
         self.cfg = sg.default_config(target) if fresh else sg.load_config(self.path, target)
+        self.cfg["system"]["found_headers"] = self._pack_style(prj)
         self.sel = None
         self._fill_targets()
         self.refresh()
+
+    def _pack_style(self, prj):
+        """The header style ('asf' / 'dfp3') of the device pack the project builds with."""
+        try:
+            flags = prj.arm_flags(self.main.cfg())
+        except Exception:                       # noqa: BLE001 (no project / device)
+            flags = []
+        dirs = [flags[i + 1] for i, f in enumerate(flags[:-1]) if f == "-isystem"]
+        for p in dirs:
+            if os.path.isfile(os.path.join(p, "sam.h")):
+                return sg.detect_header_style(p)
+        return None
 
     def _fill_targets(self):
         dev = sg.device_of(self.cfg["target"])
@@ -293,6 +306,20 @@ class SamdCodeGenWindow(CodeGenWindow):
         p.section("Files")
         p.check("Write main.c (calls system_init(); its user code stays)", d, "main",
                 tip="A main.c that was not generated is kept as .bak")
+        names = {"asf": "Atmel", "dfp3": "Microchip"}
+
+        def styles(c):
+            found = c["system"].get("found_headers")
+            return [("auto", f"Automatic: {names[found or 'asf']}")] + \
+                list(sg.HEADER_STYLES[1:])
+        p.combo("Device headers", d, "headers", styles,
+                tip="The register names of the SAM D21 device pack the project builds with: "
+                    "Atmel's (SAMD21_DFP 1.x, Arduino) or Microchip's (SAMD21_DFP 3.x)")
+        p.info(lambda c: "Register names of " + (
+            "SAMD21_DFP 3.x: PORT_REGS->GROUP[0].PORT_OUT" if sg.header_style(c) == "dfp3"
+            else "SAMD21_DFP 1.x / Arduino: PORT->Group[0].OUT.reg") + (
+            "" if c["system"].get("found_headers") else
+            "<br>The project's device pack was not found; Atmel names are used."))
         p.info(lambda c: "Files: board.h, " + ", ".join(
             f"{m}.c/.h" for m in ["system"] + sg.modules(c)) + (
             ", main.c" if c["system"]["main"] else ""))

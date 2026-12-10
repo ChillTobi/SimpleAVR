@@ -674,7 +674,8 @@ def default_config(target="mkrwifi1010"):
         "nvm": {"flash": False, "eeprom": 0, "id": False, "crc": False},
         "usb": {"on": False, "vid": 0x2341, "pid": BOARD_USB_PID.get(target, 0x8054),
                 "manufacturer": "Arduino LLC", "product": f"Arduino {BOARDS[target][0]}",
-                "serial": True, "stdio": True, "rx_buf": 128, "touch": True},
+                "serial": True, "stdio": True, "rx_buf": 128, "touch": True,
+                "mode": "device", "host_kbd": True, "host_mouse": True, "key_buf": 32},
     }
     for t in TIMERS:
         cfg[t] = _timer_defaults(t)
@@ -1469,7 +1470,25 @@ def check(cfg, f_cpu=None):
     if used(cfg, "dac") and cfg["dac"]["ref"] == "vrefp" and not func_pins(cfg, "aref"):
         out.append(("error", "DAC: the reference AREF needs the AREF pin set to "
                              "'ADC reference input'."))
-    if used(cfg, "usb"):
+    if used(cfg, "usb") and cfg["usb"].get("mode") == "host":
+        u = cfg["usb"]
+        if cfg["system"]["clock"] != "dfll":
+            out.append(("error", "USB host: needs the 48 MHz clock (DFLL48M locked to the "
+                                 "crystal) on the System page."))
+        if not cfg["system"]["systick"]:
+            out.append(("error", "USB host: needs the 1 ms SysTick (System page) for its "
+                                 "timing."))
+        if not (u["host_kbd"] or u["host_mouse"]):
+            out.append(("error", "USB host: take a keyboard, a mouse or both."))
+        if not 2 <= u["key_buf"] <= 255:
+            out.append(("error", "USB host: the key buffer is 2 .. 255 keys."))
+        if not cfg["system"]["main"]:
+            out.append(("warning", "USB host: call usb_host_task() in your main loop."))
+        out.append(("warning", "USB host: the keyboard / mouse needs 5 V on the USB port's "
+                               "VBUS. Check on the board's schematic whether the port puts "
+                               "out 5 V; if not, feed VBUS from outside (an OTG adapter "
+                               "with power)."))
+    elif used(cfg, "usb"):
         u = cfg["usb"]
         if cfg["system"]["clock"] != "dfll":
             out.append(("error", "USB: needs the 48 MHz clock (DFLL48M locked to the "
@@ -1964,6 +1983,536 @@ def _newlib_lines(putc, getc, rx):
            "        return (void *)-1;",
            "    heap += incr;", "    return prev;", "}", ""]
     return cc
+
+
+USB_HOST_C = r"""/* ── the USB registers in host mode (data sheet offsets) ── */
+typedef struct {
+    volatile uint8_t PCFG;
+    uint8_t reserved0[2];
+    volatile uint8_t BINTERVAL;
+    volatile uint8_t PSTATUSCLR;
+    volatile uint8_t PSTATUSSET;
+    volatile const uint8_t PSTATUS;
+    volatile uint8_t PINTFLAG;
+    volatile uint8_t PINTENCLR;
+    volatile uint8_t PINTENSET;
+    uint8_t reserved1[0x16];
+} usb_pipe_regs_t;
+
+typedef struct {
+    volatile uint8_t CTRLA;
+    uint8_t reserved0;
+    volatile const uint8_t SYNCBUSY;
+    volatile uint8_t QOSCTRL;
+    uint8_t reserved1[4];
+    volatile uint16_t CTRLB;
+    volatile uint8_t HSOFC;
+    uint8_t reserved2;
+    volatile uint8_t STATUS;
+    volatile const uint8_t FSMSTATUS;
+    uint8_t reserved3[2];
+    volatile uint16_t FNUM;
+    volatile const uint8_t FLENHIGH;
+    uint8_t reserved4;
+    volatile uint16_t INTENCLR;
+    uint8_t reserved5[2];
+    volatile uint16_t INTENSET;
+    uint8_t reserved6[2];
+    volatile uint16_t INTFLAG;
+    uint8_t reserved7[2];
+    volatile const uint16_t PINTSMRY;
+    uint8_t reserved8[2];
+    volatile uint32_t DESCADD;
+    volatile uint16_t PADCAL;
+    uint8_t reserved9[0xD6];
+    usb_pipe_regs_t PIPE[8];
+} usb_host_regs_t;
+
+/* a pipe bank in RAM */
+typedef struct {
+    volatile uint32_t ADDR;
+    volatile uint32_t PCKSIZE;
+    volatile uint16_t EXTREG;
+    volatile uint8_t STATUS_BK;
+    uint8_t reserved;
+    volatile uint16_t CTRL_PIPE;
+    volatile uint16_t STATUS_PIPE;
+} usb_pipe_bank_t;
+
+_Static_assert(offsetof(usb_host_regs_t, INTFLAG) == 0x1C, "USB register layout");
+_Static_assert(offsetof(usb_host_regs_t, PADCAL) == 0x28, "USB register layout");
+_Static_assert(offsetof(usb_host_regs_t, PIPE) == 0x100, "USB register layout");
+_Static_assert(sizeof(usb_pipe_regs_t) == 0x20, "USB register layout");
+_Static_assert(sizeof(usb_pipe_bank_t) == 0x10, "USB register layout");
+
+#define USBR ((usb_host_regs_t *)0x41005000UL)
+#define CTRLA_SWRST 0x01
+#define CTRLA_ENABLE 0x02
+#define CTRLA_MODE_HOST 0x80
+#define CTRLB_SOFE 0x0100
+#define CTRLB_BUSRESET 0x0200
+#define CTRLB_VBUSOK 0x0400
+#define STATUS_SPEED_MASK 0x0C
+#define STATUS_SPEED_LS 0x08
+#define INT_HSOF 0x0004
+#define INT_RST 0x0008
+#define INT_DCONN 0x0100
+#define INT_DDISC 0x0200
+#define PCFG_TOKEN_SETUP 0x00
+#define PCFG_TOKEN_IN 0x01
+#define PCFG_TOKEN_OUT 0x02
+#define PCFG_TYPE_CONTROL (1u << 3)
+#define PCFG_TYPE_INTERRUPT (4u << 3)
+#define PS_DTGL 0x01
+#define PS_PFREEZE 0x10
+#define PS_BK0RDY 0x40
+#define PI_TRCPT0 0x01
+#define PI_TRFAIL 0x04
+#define PI_PERR 0x08
+#define PI_TXSTP 0x10
+#define PI_STALL 0x20
+#define PI_ERRORS (PI_TRFAIL | PI_PERR | PI_STALL)
+#define PCK_COUNT_MASK 0x3FFFUL
+#define PCK_SIZE(code) ((uint32_t)(code) << 28)
+#define PIPE_CTRL(addr, ep) ((uint16_t)((addr) | ((ep) << 8) | (3u << 12)))   /* 3 errors */
+
+#define DEV_ADDR 1
+#define CTRL_TIMEOUT_MS 500
+
+/* ── state ── */
+static usb_pipe_bank_t pipe_desc[2][2] __attribute__((aligned(4)));
+static uint8_t ctrl_buf[64] __attribute__((aligned(4)));
+static uint8_t report_buf[64] __attribute__((aligned(4)));
+static uint8_t cfg_buf[256];
+static uint8_t state, ep0_size, ep0_code, dev_kind, prev_keys[8], caps;
+static uint32_t t0;
+static uint16_t vid, pid;
+static uint8_t last_report[8];
+
+static volatile uint16_t key_q[USB_KEY_QUEUE];
+static volatile uint8_t key_head, key_tail;
+static volatile int16_t mouse_dx, mouse_dy;
+static volatile int8_t mouse_wheel;
+static volatile uint8_t mouse_buttons, mouse_moved;
+
+enum { ST_OFF, ST_IDLE, ST_DEBOUNCE, ST_RESET, ST_RESET_WAIT, ST_RUN, ST_STOPPED };
+
+static uint8_t size_code(uint16_t n)
+{
+    return n <= 8 ? 0 : n <= 16 ? 1 : n <= 32 ? 2 : 3;
+}
+
+static void pipe_freeze(uint8_t p)
+{
+    USBR->PIPE[p].PSTATUSSET = PS_PFREEZE;
+}
+
+/* waits for a pipe flag; 0, or -1 on an error, a stall, a time-out or a disconnect */
+static int8_t pipe_wait(uint8_t p, uint8_t flag)
+{
+    uint32_t start = system_millis();
+    for (;;) {
+        uint8_t f = USBR->PIPE[p].PINTFLAG;
+        if (f & flag) {
+            USBR->PIPE[p].PINTFLAG = flag;
+            return 0;
+        }
+        if ((f & PI_ERRORS) || (USBR->INTFLAG & INT_DDISC) ||
+                system_millis() - start > CTRL_TIMEOUT_MS) {
+            USBR->PIPE[p].PINTFLAG = f & PI_ERRORS;
+            pipe_freeze(p);
+            return -1;
+        }
+    }
+}
+
+/* one packet on pipe 0; returns the bytes received (IN) or 0, -1 on an error */
+static int16_t ctrl_packet(uint8_t token, uint8_t *buf, uint16_t len)
+{
+    usb_pipe_regs_t *pr = &USBR->PIPE[0];
+    usb_pipe_bank_t *bk = &pipe_desc[0][0];
+    pipe_freeze(0);
+    pr->PCFG = PCFG_TYPE_CONTROL | token;
+    bk->ADDR = (uint32_t)ctrl_buf;
+    if (token == PCFG_TOKEN_IN) {
+        bk->PCKSIZE = PCK_SIZE(ep0_code);
+        pr->PSTATUSCLR = PS_BK0RDY;            /* the bank can take the data */
+    } else {
+        if (len)
+            memcpy(ctrl_buf, buf, len);
+        bk->PCKSIZE = PCK_SIZE(ep0_code) | len;
+        pr->PSTATUSSET = PS_BK0RDY;            /* the bank holds the data to send */
+    }
+    pr->PINTFLAG = 0xFF;
+    pr->PSTATUSCLR = PS_PFREEZE;
+    if (pipe_wait(0, token == PCFG_TOKEN_SETUP ? PI_TXSTP : PI_TRCPT0))
+        return -1;
+    pipe_freeze(0);
+    if (token != PCFG_TOKEN_IN)
+        return 0;
+    uint16_t n = (uint16_t)(bk->PCKSIZE & PCK_COUNT_MASK);
+    if (n > len)
+        n = len;
+    if (n)
+        memcpy(buf, ctrl_buf, n);
+    return (int16_t)n;
+}
+
+/* a control transfer to the device at addr; returns the bytes of the data stage, -1 on an
+   error */
+static int16_t ctrl_xfer(uint8_t addr, uint8_t type, uint8_t req, uint16_t value,
+                         uint16_t index, uint8_t *data, uint16_t len)
+{
+    uint8_t setup[8] = {type, req, (uint8_t)value, (uint8_t)(value >> 8), (uint8_t)index,
+                        (uint8_t)(index >> 8), (uint8_t)len, (uint8_t)(len >> 8)};
+    uint8_t in = type & 0x80;
+    pipe_desc[0][0].CTRL_PIPE = PIPE_CTRL(addr, 0);
+    USBR->PIPE[0].PSTATUSCLR = PS_DTGL;        /* SETUP: DATA0 */
+    if (ctrl_packet(PCFG_TOKEN_SETUP, setup, 8) < 0)
+        return -1;
+    uint16_t done = 0;
+    USBR->PIPE[0].PSTATUSSET = PS_DTGL;        /* the data stage starts with DATA1 */
+    while (done < len) {
+        uint16_t n = (uint16_t)(len - done) < ep0_size ? (uint16_t)(len - done) : ep0_size;
+        int16_t r = ctrl_packet(in ? PCFG_TOKEN_IN : PCFG_TOKEN_OUT, data + done, n);
+        if (r < 0)
+            return -1;
+        done = (uint16_t)(done + (in ? (uint16_t)r : n));
+        if (in && r < ep0_size)
+            break;                              /* a short packet ends the data */
+    }
+    USBR->PIPE[0].PSTATUSSET = PS_DTGL;        /* the status stage: DATA1, no data */
+    if (ctrl_packet(in && len ? PCFG_TOKEN_OUT : PCFG_TOKEN_IN, ctrl_buf, 0) < 0)
+        return -1;
+    return (int16_t)done;
+}
+
+static void wait_ms(uint32_t ms)
+{
+    uint32_t start = system_millis();
+    while (system_millis() - start < ms)
+        ;
+}
+
+/* reads the descriptors, picks a boot keyboard / mouse interface and starts its pipe */
+static uint8_t enumerate(void)
+{
+    uint8_t d[18];
+    ep0_size = 8;
+    ep0_code = 0;
+    if (ctrl_xfer(0, 0x80, 6, 0x0100, 0, d, 8) < 8)          /* GET_DESCRIPTOR device */
+        return USB_HOST_ERROR;
+    if (d[7] == 8 || d[7] == 16 || d[7] == 32 || d[7] == 64) {
+        ep0_size = d[7];
+        ep0_code = size_code(ep0_size);
+    }
+    if (ctrl_xfer(0, 0x00, 5, DEV_ADDR, 0, NULL, 0) < 0)     /* SET_ADDRESS */
+        return USB_HOST_ERROR;
+    wait_ms(10);
+    if (ctrl_xfer(DEV_ADDR, 0x80, 6, 0x0100, 0, d, 18) < 18)
+        return USB_HOST_ERROR;
+    vid = (uint16_t)(d[8] | (d[9] << 8));
+    pid = (uint16_t)(d[10] | (d[11] << 8));
+    if (ctrl_xfer(DEV_ADDR, 0x80, 6, 0x0200, 0, cfg_buf, 9) < 9)   /* configuration */
+        return USB_HOST_ERROR;
+    uint16_t total = (uint16_t)(cfg_buf[2] | (cfg_buf[3] << 8));
+    if (total > sizeof(cfg_buf))
+        total = sizeof(cfg_buf);
+    int16_t got = ctrl_xfer(DEV_ADDR, 0x80, 6, 0x0200, 0, cfg_buf, total);
+    if (got < 9)
+        return USB_HOST_ERROR;
+    /* the first boot interface wanted (class 3, subclass 1) and its interrupt IN endpoint */
+    uint8_t kind = 0, iface = 0, ep = 0, mps = 0, interval = 10, cur = 0;
+    for (uint16_t i = 0; i + 2 <= (uint16_t)got && cfg_buf[i] >= 2; i = (uint16_t)(i + cfg_buf[i])) {
+        const uint8_t *x = &cfg_buf[i];
+        if (x[1] == 4 && x[0] >= 9) {                         /* interface */
+            cur = 0;
+            if (!kind && x[3] == 0 && x[5] == 3 && x[6] == 1) {
+                if (x[7] == 1 && USB_HOST_KEYBOARD_ON)
+                    cur = USB_HOST_KEYBOARD;
+                else if (x[7] == 2 && USB_HOST_MOUSE_ON)
+                    cur = USB_HOST_MOUSE;
+                iface = x[2];
+            }
+        } else if (x[1] == 5 && x[0] >= 7 && cur && !kind) {  /* endpoint */
+            if ((x[2] & 0x80) && (x[3] & 3) == 3) {
+                kind = cur;
+                ep = x[2] & 0x0F;
+                mps = x[4] > 64 ? 64 : x[4];
+                interval = x[6] ? x[6] : 10;
+            }
+        }
+    }
+    if (ctrl_xfer(DEV_ADDR, 0x00, 9, cfg_buf[5], 0, NULL, 0) < 0)   /* SET_CONFIGURATION */
+        return USB_HOST_ERROR;
+    if (!kind)
+        return USB_HOST_UNSUPPORTED;
+    (void)ctrl_xfer(DEV_ADDR, 0x21, 0x0B, 0, iface, NULL, 0);  /* SET_PROTOCOL: boot */
+    if (kind == USB_HOST_KEYBOARD)
+        (void)ctrl_xfer(DEV_ADDR, 0x21, 0x0A, 0, iface, NULL, 0);   /* SET_IDLE: 0 */
+    /* pipe 1: interrupt IN from the endpoint, polled every interval ms by the hardware */
+    usb_pipe_regs_t *pr = &USBR->PIPE[1];
+    usb_pipe_bank_t *bk = &pipe_desc[1][0];
+    pipe_freeze(1);
+    pr->PCFG = PCFG_TYPE_INTERRUPT | PCFG_TOKEN_IN;
+    pr->BINTERVAL = interval;
+    bk->ADDR = (uint32_t)report_buf;
+    bk->PCKSIZE = PCK_SIZE(size_code(mps ? mps : 8));
+    bk->CTRL_PIPE = PIPE_CTRL(DEV_ADDR, ep);
+    pr->PSTATUSCLR = PS_DTGL;
+    pr->PSTATUSCLR = PS_BK0RDY;
+    pr->PINTFLAG = 0xFF;
+    pr->PSTATUSCLR = PS_PFREEZE;
+    return kind;
+}
+
+/* US layout: the character of a key (usage 4 .. 0x63), 0 when it has none */
+static char key_char(uint8_t usage, uint8_t mods)
+{
+    static const char plain[] = "abcdefghijklmnopqrstuvwxyz1234567890\n\033\b\t -=[]\\#;'`,./";
+    static const char shift[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()\n\033\b\t _+{}|~:\"~<>?";
+    static const char pad[] = "/*-+\n1234567890.";
+    uint8_t sh = (mods & 0x22) != 0;
+    uint8_t ctrl = (mods & 0x11) != 0;
+    if (usage >= 4 && usage <= 0x38) {
+        char ch = (sh ? shift : plain)[usage - 4];
+        if (usage <= 0x1D) {                    /* letters: caps lock and Ctrl */
+            if (caps)
+                ch = sh ? plain[usage - 4] : shift[usage - 4];
+            if (ctrl)
+                ch = (char)(usage - 3);         /* Ctrl+A = 1 .. Ctrl+Z = 26 */
+        }
+        return ch;
+    }
+    if (usage >= 0x54 && usage <= 0x63)
+        return pad[usage - 0x54];
+    return 0;
+}
+
+static void key_push(uint16_t k)
+{
+    uint8_t next = (uint8_t)((key_head + 1) % USB_KEY_QUEUE);
+    if (next != key_tail) {
+        key_q[key_head] = k;
+        key_head = next;
+    }
+}
+
+static void keyboard_report(const uint8_t *r, uint16_t n)
+{
+    if (n < 8 || r[2] == 1)                     /* too many keys at once (rollover) */
+        return;
+    memcpy(last_report, r, 8);
+    for (uint8_t i = 2; i < 8; i++) {
+        uint8_t k = r[i];
+        if (k < 4 || memchr(&prev_keys[2], k, 6))
+            continue;                           /* no key, or held from before */
+        if (k == 0x39)
+            caps ^= 1;
+        uint16_t key = (uint16_t)((r[0] << 8) | k);
+        key_push(key);
+        USER_CODE_KEY
+    }
+    memcpy(prev_keys, r, 8);
+}
+
+static void mouse_report(const uint8_t *r, uint16_t n)
+{
+    if (n < 3)
+        return;
+    mouse_buttons = r[0];
+    mouse_dx = (int16_t)(mouse_dx + (int8_t)r[1]);
+    mouse_dy = (int16_t)(mouse_dy + (int8_t)r[2]);
+    if (n >= 4)
+        mouse_wheel = (int8_t)(mouse_wheel + (int8_t)r[3]);
+    mouse_moved = 1;
+    USER_CODE_MOUSE
+}
+
+static void host_stop(void)
+{
+    pipe_freeze(0);
+    pipe_freeze(1);
+    USBR->PIPE[1].PCFG = 0;
+    USBR->CTRLB &= (uint16_t)~CTRLB_SOFE;
+    dev_kind = USB_HOST_NONE;
+    memset(prev_keys, 0, sizeof(prev_keys));
+    memset(last_report, 0, sizeof(last_report));
+}
+
+void usb_host_task(void)
+{
+    uint16_t f = USBR->INTFLAG;
+    if (f & INT_DDISC) {
+        USBR->INTFLAG = INT_DDISC | INT_DCONN;
+        uint8_t was = dev_kind;
+        host_stop();
+        state = ST_IDLE;
+        if (was != USB_HOST_NONE) {
+            USER_CODE_DISCONNECTED
+        }
+        return;
+    }
+    switch (state) {
+    case ST_IDLE:
+        if (f & INT_DCONN) {
+            USBR->INTFLAG = INT_DCONN;
+            t0 = system_millis();
+            state = ST_DEBOUNCE;
+        }
+        break;
+    case ST_DEBOUNCE:                           /* 100 ms for the power to settle */
+        if (system_millis() - t0 >= 100) {
+            USBR->INTFLAG = INT_RST;
+            USBR->CTRLB |= CTRLB_BUSRESET;
+            t0 = system_millis();
+            state = ST_RESET;
+        }
+        break;
+    case ST_RESET:
+        if (USBR->INTFLAG & INT_RST) {
+            USBR->INTFLAG = INT_RST;
+            USBR->CTRLB |= CTRLB_SOFE;          /* frames (or keep-alives) from here */
+            t0 = system_millis();
+            state = ST_RESET_WAIT;
+        } else if (system_millis() - t0 > 500) {
+            dev_kind = USB_HOST_ERROR;
+            state = ST_STOPPED;
+        }
+        break;
+    case ST_RESET_WAIT:                         /* 20 ms of recovery after the reset */
+        if (system_millis() - t0 >= 20) {
+            dev_kind = enumerate();
+            state = dev_kind == USB_HOST_KEYBOARD || dev_kind == USB_HOST_MOUSE ? ST_RUN
+                                                                               : ST_STOPPED;
+            USER_CODE_CONNECTED
+        }
+        break;
+    case ST_RUN: {
+        usb_pipe_regs_t *pr = &USBR->PIPE[1];
+        uint8_t pf = pr->PINTFLAG;
+        if (pf & PI_TRCPT0) {
+            uint16_t n = (uint16_t)(pipe_desc[1][0].PCKSIZE & PCK_COUNT_MASK);
+            pr->PINTFLAG = PI_TRCPT0;
+            if (dev_kind == USB_HOST_KEYBOARD)
+                keyboard_report(report_buf, n);
+            else
+                mouse_report(report_buf, n);
+            pr->PSTATUSCLR = PS_BK0RDY;        /* ready for the next report */
+            pr->PSTATUSCLR = PS_PFREEZE;
+        } else if (pf & PI_ERRORS) {
+            pr->PINTFLAG = pf & PI_ERRORS;      /* a lost report: poll on */
+            pr->PSTATUSCLR = PS_BK0RDY;
+            pr->PSTATUSCLR = PS_PFREEZE;
+        }
+        break;
+    }
+    default:                                    /* stopped: waits for a disconnect */
+        break;
+    }
+}
+
+uint8_t usb_host_device(void)
+{
+    return dev_kind;
+}
+
+uint16_t usb_host_vid(void)
+{
+    return vid;
+}
+
+uint16_t usb_host_pid(void)
+{
+    return pid;
+}
+
+uint8_t usb_host_low_speed(void)
+{
+    return (USBR->STATUS & STATUS_SPEED_MASK) == STATUS_SPEED_LS;
+}
+
+uint16_t usb_kbd_available(void)
+{
+    return (uint16_t)((key_head + USB_KEY_QUEUE - key_tail) % USB_KEY_QUEUE);
+}
+
+int32_t usb_kbd_read_key(void)
+{
+    if (key_head == key_tail)
+        return -1;
+    uint16_t k = key_q[key_tail];
+    key_tail = (uint8_t)((key_tail + 1) % USB_KEY_QUEUE);
+    return k;
+}
+
+int16_t usb_kbd_read(void)
+{
+    int32_t k;
+    while ((k = usb_kbd_read_key()) >= 0) {
+        char ch = key_char((uint8_t)k, (uint8_t)(k >> 8));
+        if (ch)
+            return (uint8_t)ch;
+    }
+    return -1;
+}
+
+const uint8_t *usb_kbd_report(void)
+{
+    return last_report;
+}
+
+uint8_t usb_mouse_read(int16_t *dx, int16_t *dy, int8_t *wheel, uint8_t *buttons)
+{
+    uint32_t pm = __get_PRIMASK();
+    __disable_irq();
+    uint8_t moved = mouse_moved;
+    if (dx)
+        *dx = mouse_dx;
+    if (dy)
+        *dy = mouse_dy;
+    if (wheel)
+        *wheel = mouse_wheel;
+    if (buttons)
+        *buttons = mouse_buttons;
+    mouse_dx = mouse_dy = 0;
+    mouse_wheel = 0;
+    mouse_moved = 0;
+    __set_PRIMASK(pm);
+    return moved;
+}
+
+void usb_init(void)
+{
+    PM->AHBMASK.reg |= PM_AHBMASK_USB;
+CLOCK_LINES
+    /* PA24 D-, PA25 D+: function G (USB) */
+    PORT->Group[0].PINCFG[24].reg = PORT_PINCFG_PMUXEN;
+    PORT->Group[0].PINCFG[25].reg = PORT_PINCFG_PMUXEN;
+    PORT->Group[0].PMUX[12].reg = PORT_PMUX_PMUXE(6) | PORT_PMUX_PMUXO(6);
+    USBR->CTRLA = CTRLA_SWRST;
+    while (USBR->SYNCBUSY & CTRLA_SWRST)
+        ;
+    /* the pads' factory calibration (NVM software calibration row) */
+    uint32_t cal = *(const volatile uint32_t *)0x00806024UL;
+    uint32_t transn = (cal >> 13) & 0x1F, transp = (cal >> 18) & 0x1F, trim = (cal >> 23) & 0x07;
+    if (transn == 0x1F)
+        transn = 5;
+    if (transp == 0x1F)
+        transp = 29;
+    if (trim == 0x07)
+        trim = 3;
+    USBR->PADCAL = (uint16_t)(transp | (transn << 6) | (trim << 12));
+    memset(pipe_desc, 0, sizeof(pipe_desc));
+    USBR->DESCADD = (uint32_t)pipe_desc;
+    USBR->CTRLA = CTRLA_MODE_HOST;
+    USBR->CTRLA = CTRLA_MODE_HOST | CTRLA_ENABLE;
+    while (USBR->SYNCBUSY & CTRLA_ENABLE)
+        ;
+    USBR->CTRLB = CTRLB_VBUSOK;                 /* 5 V on VBUS comes from outside */
+    USBR->INTFLAG = 0xFFFF;
+    dev_kind = USB_HOST_NONE;
+    state = ST_IDLE;"""
 
 
 class _Gen:
@@ -3989,7 +4538,73 @@ class _Gen:
         return hdr, "\n".join(cc)
 
     # ── native USB: CDC ACM serial port ──
+    # ── USB host (one HID boot keyboard / mouse) ──
+    def usb_host(self):
+        c = self.c
+        u = c["usb"]
+        kinds = [k for k, on in (("keyboard", u["host_kbd"]), ("mouse", u["host_mouse"])) if on]
+        h = ["/* usb_host_device(): what is plugged in */",
+             "#define USB_HOST_NONE 0", "#define USB_HOST_KEYBOARD 1", "#define USB_HOST_MOUSE 2",
+             "#define USB_HOST_UNSUPPORTED 3      /* no boot keyboard / mouse interface */",
+             "#define USB_HOST_ERROR 4            /* the device did not answer */", "",
+             "/* the modifier bits of usb_kbd_read_key() >> 8 */",
+             "#define USB_KEY_LCTRL 0x01", "#define USB_KEY_LSHIFT 0x02", "#define USB_KEY_LALT 0x04",
+             "#define USB_KEY_LGUI 0x08", "#define USB_KEY_RCTRL 0x10", "#define USB_KEY_RSHIFT 0x20",
+             "#define USB_KEY_RALT 0x40", "#define USB_KEY_RGUI 0x80", "",
+             "void usb_init(void);",
+             "/* call often (the main loop): connection, enumeration, reports */",
+             "void usb_host_task(void);",
+             "uint8_t usb_host_device(void);",
+             "uint16_t usb_host_vid(void);", "uint16_t usb_host_pid(void);",
+             "/* 1 for a low-speed device (1.5 Mbit/s: most keyboards and mice) */",
+             "uint8_t usb_host_low_speed(void);", "",
+             "/* keyboard: the keys pressed, in order */",
+             "uint16_t usb_kbd_available(void);",
+             "/* the next key as (modifiers << 8) | HID usage, -1 when none waits */",
+             "int32_t usb_kbd_read_key(void);",
+             "/* the next key with a character (US layout), -1 when none waits; keys "
+             "without one are skipped */",
+             "int16_t usb_kbd_read(void);",
+             "/* the last report: modifiers, 0, up to six keys held */",
+             "const uint8_t *usb_kbd_report(void);", "",
+             "/* mouse: the movement since the last call; returns 1 when a report came */",
+             "uint8_t usb_mouse_read(int16_t *dx, int16_t *dy, int8_t *wheel, uint8_t *buttons);"]
+        hdr = _header("usb.h", "USB host for one keyboard or mouse (HID boot protocol)", h)
+        cc = _head("usb.c", "USB host on the native USB (PA24 D-, PA25 D+): one "
+                   + " or ".join(kinds) + " (HID boot protocol)",
+                   ("usb_host_task() does the work (no interrupt): connection, reset, "
+                    "enumeration, then the",
+                    "reports of the interrupt pipe. Enumeration waits for the device's "
+                    "answers (up to a few hundred ms).",
+                    "One device straight at the port: no hub. The device's 5 V (VBUS) "
+                    "must come from outside.",
+                    "The USB registers are defined here (data sheet offsets), so the file "
+                    "works with",
+                    "the old and the new header style of the SAM D21 device packs.")) + \
+            ["#include " + INCLUDES[0], "#include <stddef.h>", "#include <string.h>",
+             '#include "system.h"', '#include "usb.h"', ""] + _ub("includes", "") + [""]
+        cc += [f"#define USB_KEY_QUEUE {u['key_buf']}",
+               f"#define USB_HOST_KEYBOARD_ON {1 if u['host_kbd'] else 0}",
+               f"#define USB_HOST_MOUSE_ON {1 if u['host_mouse'] else 0}", ""]
+        text = USB_HOST_C
+        subs = {"USER_CODE_KEY": _ub("usb_key", "        "),
+                "USER_CODE_MOUSE": _ub("usb_mouse", "    "),
+                "USER_CODE_DISCONNECTED": _ub("usb_disconnected", "            "),
+                "USER_CODE_CONNECTED": _ub("usb_connected", "            "),
+                "CLOCK_LINES": _clock_lines("USB", ("APBBMASK", "PM_APBBMASK_USB"))}
+        lines = []
+        for ln in text.split("\n"):
+            key = ln.strip()
+            if key in subs:
+                lines += subs[key]
+            else:
+                lines.append(ln)
+        cc += lines + _ub("usb_init") + ["}", ""] + _ub("functions", "") + [""]
+        return hdr, "\n".join(cc)
+
     def usb(self):
+        if self.c["usb"].get("mode") == "host":
+            return self.usb_host()
         c = self.c
         u = c["usb"]
         stdio = u["stdio"]
@@ -4466,7 +5081,10 @@ class _Gen:
         m += ["#include " + INCLUDES[0], '#include "board.h"', '#include "system.h"'] + \
             [f'#include "{x}.h"' for x in mods] + [""] + _ub("includes", "") + ["",
               "int main(void)", "{", "    system_init();"] + _ub("main_init") + [
-              "", "    while (1) {"] + _ub("main_loop", "        ") + ["    }", "}", ""]
+              "", "    while (1) {"] + (
+                  ["        usb_host_task();              /* the USB host's work */"]
+                  if "usb" in mods and self.c["usb"].get("mode") == "host" else []) + \
+            _ub("main_loop", "        ") + ["    }", "}", ""]
         return "\n".join(m)
 
 

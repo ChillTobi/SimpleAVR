@@ -883,26 +883,39 @@ class SamdCodeGenWindow(CodeGenWindow):
         return p
 
     def _page_usb(self):
-        p = Page(self, "USB serial port", lambda c: (
-            "usb.c / usb.h: a serial port (CDC ACM) on the chip's native USB "
+        p = Page(self, "USB", lambda c: (
+            "usb.c / usb.h on the chip's native USB "
             f"({'the native USB port' if c['target'] == 'zero' else 'the USB connector'}, "
-            "PA24 / PA25). usb_write(), usb_read(), usb_connected(); the computer sees a COM "
-            "port, the baud rate does not matter. Needs the 48 MHz clock."))
+            "PA24 / PA25). As a device: a serial port (CDC ACM), usb_write(), usb_read(), "
+            "usb_connected(). As a host: one keyboard or mouse plugged in directly. "
+            "Needs the 48 MHz clock."))
         d = lambda c: c["usb"]                              # noqa: E731
-        p.check("Use the native USB as a serial port", d, "on")
+        p.check("Use the native USB", d, "on")
         on = lambda c: c["usb"]["on"]                       # noqa: E731
-        p.spin("Vendor ID", d, "vid", 0, 0xFFFF, hexa=True, en=on)
-        p.spin("Product ID", d, "pid", 0, 0xFFFF, hexa=True, en=on)
-        p.text("Manufacturer", d, "manufacturer", en=on, maxlen=40)
-        p.text("Product", d, "product", en=on, maxlen=40)
-        p.check("Serial number: the chip's ID", d, "serial", en=on,
+        p.combo("Mode", d, "mode", [("device", "Device: serial port (CDC)"),
+                                    ("host", "Host: one keyboard or mouse (HID boot)")], en=on)
+        dev = lambda c: on(c) and c["usb"].get("mode") != "host"   # noqa: E731
+        host = lambda c: on(c) and c["usb"].get("mode") == "host"  # noqa: E731
+        p.spin("Vendor ID", d, "vid", 0, 0xFFFF, hexa=True, en=dev)
+        p.spin("Product ID", d, "pid", 0, 0xFFFF, hexa=True, en=dev)
+        p.text("Manufacturer", d, "manufacturer", en=dev, maxlen=40)
+        p.text("Product", d, "product", en=dev, maxlen=40)
+        p.check("Serial number: the chip's ID", d, "serial", en=dev,
                 tip="The chip's 128 bit unique ID in hex as the USB serial number")
-        p.combo("Receive buffer", d, "rx_buf", [(n, f"{n} bytes") for n in sg.USB_BUFS], en=on)
-        p.check("printf() / scanf() through USB", d, "stdio", en=on)
-        p.check("1200 baud: reset to the bootloader", d, "touch", en=on,
+        p.combo("Receive buffer", d, "rx_buf", [(n, f"{n} bytes") for n in sg.USB_BUFS], en=dev)
+        p.check("printf() / scanf() through USB", d, "stdio", en=dev)
+        p.check("1200 baud: reset to the bootloader", d, "touch", en=dev,
                 tip="As the Arduino core: opening the port at 1200 baud and closing it starts "
                     "the bootloader, so an upload needs no press on RESET")
+        p.check("Host: keyboards", d, "host_kbd", en=host)
+        p.check("Host: mice", d, "host_mouse", en=host)
+        p.spin("Host: key presses kept", d, "key_buf", 2, 255, en=host)
         p.info(lambda c: "" if not on(c) else (
+            "Call usb_host_task() in the main loop (the generated main() does). "
+            "usb_host_device() says what is plugged in; usb_kbd_read() gives ASCII "
+            "(US layout), usb_kbd_read_key() modifiers and HID usage; usb_mouse_read() the "
+            "movement since the last call. Boot protocol only, no hub. The port has to put "
+            "out 5 V on VBUS for the device." if c["usb"].get("mode") == "host" else
             "0x2341 is Arduino's vendor ID with the board's product ID: the computer and the "
             "upload find the board as with an Arduino sketch. A product of your own needs IDs "
             "of its own." if c["usb"]["vid"] == 0x2341 else

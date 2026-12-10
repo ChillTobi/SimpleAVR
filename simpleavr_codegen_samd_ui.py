@@ -18,7 +18,8 @@ PAGES = (("pin", "Pin", None), ("system", "System", "#a0a0a0"),
          ("uart", "UART", "uart"), ("spi", "SPI", "spi"), ("i2c", "I2C", "i2c"),
          ("tcc0", "TCC0", "timer"), ("tcc1", "TCC1", "timer"), ("tcc2", "TCC2", "timer"),
          ("tc3", "TC3", "timer"), ("tc4", "TC4", "timer"), ("tc5", "TC5", "timer"),
-         ("adc", "ADC", "analog"), ("dac", "DAC", "analog"), ("code", "Code preview", None))
+         ("adc", "ADC", "analog"), ("dac", "DAC", "analog"), ("usb", "USB", "uart"),
+         ("code", "Code preview", None))
 
 
 def func_color(fid):
@@ -117,7 +118,7 @@ class SamdCodeGenWindow(CodeGenWindow):
             elif fid == "ain":
                 entries.append((fid, None, None, f"ADC input AIN{ain}"))
             else:
-                entries.append((fid, None, None, sg.func_text(self.cfg, fid)))
+                entries.append((fid, None, None, sg.func_text(self.cfg, fid, pin=pin)))
         last_kind = None
         for fid, pull, level, text in entries:
             kind = "gpio" if fid.startswith("gpio") else "unused" if fid == "unused" else "per"
@@ -297,21 +298,48 @@ class SamdCodeGenWindow(CodeGenWindow):
             ", main.c" if c["system"]["main"] else ""))
         return p
 
+    def _sercom_text(self, c, per):
+        """'on SERCOM0: RX D0 (PA11), TX D1 (PA10)' of the settings, else of the board."""
+        plan = sg.sercom_plan(c).get(per)
+        if plan:
+            return f"on SERCOM{plan[0]}: {sg.pins_text(c, per)}"
+        if sg.used(c, per):
+            return "on no SERCOM yet (see the checks)"
+        n = sg.sercom(c["target"], per)[0]
+        return (f"on SERCOM{n} at the board's pins ({sg.sercom_pins_text(c['target'], per)}); "
+                "any other pins with a SERCOM pad can be chosen in the pin menus")
+
+    def _sercom_combo(self, p, per):
+        def opts(c):
+            fit = [ch[0] for ch in sg.sercom_choices(c, per)]
+            want = c[per].get("sercom")
+            if want is not None and want not in fit:
+                fit.append(want)
+            return [(-1, "Automatic")] + [(n, f"SERCOM{n}") for n in sorted(fit)]
+
+        def put(c, v):
+            c[per]["sercom"] = None if v is None or v < 0 else v
+        p.combo("SERCOM", lambda c: c[per], "sercom", opts,
+                get=lambda c: -1 if c[per].get("sercom") is None else c[per]["sercom"],
+                put=put, en=lambda c: sg.used(c, per),
+                tip="The SERCOMs that have all the chosen pins; Automatic takes the board's "
+                    "when it fits")
+
     def _page_uart(self):
         def intro(c):
             tg = c["target"]
-            return (f"uart.c / uart.h on SERCOM{sg.sercom(tg, 'uart')[0]}: "
-                    f"{sg.sercom_pins_text(tg, 'uart')}. " +
-                    ("The Zero's USB serial ports are the EDBG (programming port, SERCOM5) "
-                     "and the native USB" if tg == "zero" else
-                     "The board's USB serial is the native USB of the chip") +
-                    " (not generated here).")
+            return (f"uart.c / uart.h {self._sercom_text(c, 'uart')}. " +
+                    ("The Zero's USB ports are the EDBG (programming port, SERCOM5) and the "
+                     "native USB (USB page)." if tg == "zero" else
+                     "The board's USB serial is the chip's native USB (USB page)."))
         p = Page(self, "UART (Serial1)", intro)
         d = lambda c: c["uart"]                         # noqa: E731
         g, s = self._use("uart")
-        p.check(lambda c: f"Use the UART (takes {sg.sercom_heads(c['target'], 'uart')})", d,
+        p.check(lambda c: "Use the UART" + ("" if sg.used(c, "uart") else
+                                           f" (takes {sg.sercom_heads(c['target'], 'uart')})"), d,
                 None, get=g, put=s)
         on = lambda c: sg.used(c, "uart")               # noqa: E731
+        self._sercom_combo(p, "uart")
         rx = lambda c: on(c) and "uart_rx" in sg.funcs_of(c, "uart")   # noqa: E731
         tx = lambda c: on(c) and "uart_tx" in sg.funcs_of(c, "uart")   # noqa: E731
         p.edit_combo("Baud rate", d, "baud", sg.BAUDS, "", en=on)
@@ -338,16 +366,17 @@ class SamdCodeGenWindow(CodeGenWindow):
 
     def _page_spi(self):
         p = Page(self, "SPI", lambda c: (
-            f"spi.c / spi.h: master on SERCOM{sg.sercom(c['target'], 'spi')[0]}, "
-            f"{sg.sercom_pins_text(c['target'], 'spi')}. " +
-            ("On the Zero these are the ICSP pins (D11..D13 are no SPI). "
+            f"spi.c / spi.h: master {self._sercom_text(c, 'spi')}. " +
+            ("The Zero's SPI is at the ICSP pins (D11..D13 have no SPI pads). "
              if c["target"] == "zero" else "") +
             "Chip selects: GPIO outputs with a name."))
         d = lambda c: c["spi"]                          # noqa: E731
         g, s = self._use("spi")
-        p.check(lambda c: f"Use the SPI (takes {sg.sercom_heads(c['target'], 'spi')})", d,
+        p.check(lambda c: "Use the SPI" + ("" if sg.used(c, "spi") else
+                                           f" (takes {sg.sercom_heads(c['target'], 'spi')})"), d,
                 None, get=g, put=s)
         on = lambda c: sg.used(c, "spi")                # noqa: E731
+        self._sercom_combo(p, "spi")
         p.combo("Mode", d, "mode", [(0, "0 (CPOL 0, CPHA 0)"), (1, "1 (CPOL 0, CPHA 1)"),
                                     (2, "2 (CPOL 1, CPHA 0)"), (3, "3 (CPOL 1, CPHA 1)")], en=on)
         p.combo("Bit order", d, "order", [("msb", "MSB first"), ("lsb", "LSB first")], en=on)
@@ -361,16 +390,18 @@ class SamdCodeGenWindow(CodeGenWindow):
 
     def _page_i2c(self):
         p = Page(self, "I2C", lambda c: (
-            f"i2c.c / i2c.h: master on SERCOM{sg.sercom(c['target'], 'i2c')[0]}, "
-            f"{sg.sercom_pins_text(c['target'], 'i2c')}. " +
+            f"i2c.c / i2c.h: master {self._sercom_text(c, 'i2c')}. SDA / SCL only at "
+            "PA08 / PA09, PA16 / PA17 or PA22 / PA23 (the I2C pads). " +
             ("On the MKR WiFi 1010 the battery charger (BQ24195L, 0x6B) and the crypto chip "
-             "(ECCX08, 0x60) are on this bus, with pull-ups." if c["target"] == "mkrwifi1010"
-             else "")))
+             "(ECCX08, 0x60) are on SDA / SCL (PA08 / PA09), with pull-ups."
+             if c["target"] == "mkrwifi1010" else "")))
         d = lambda c: c["i2c"]                          # noqa: E731
         g, s = self._use("i2c")
-        p.check(lambda c: f"Use the I2C (takes {sg.sercom_heads(c['target'], 'i2c')})", d,
+        p.check(lambda c: "Use the I2C" + ("" if sg.used(c, "i2c") else
+                                           f" (takes {sg.sercom_heads(c['target'], 'i2c')})"), d,
                 None, get=g, put=s)
         on = lambda c: sg.used(c, "i2c")                # noqa: E731
+        self._sercom_combo(p, "i2c")
         p.edit_combo("SCL frequency", d, "freq", (10000, 50000, 100000, 400000, 1000000), "",
                      en=on)
         p.check("Time-out when the bus hangs", d, "timeout", en=on)
@@ -491,6 +522,33 @@ class SamdCodeGenWindow(CodeGenWindow):
         p.check("Use the DAC (takes A0)", d, None, get=g, put=s)
         p.combo("Reference", d, "ref", [(k, t) for k, t, _ in sg.DAC_REFS],
                 en=lambda c: sg.used(c, "dac"))
+        return p
+
+    def _page_usb(self):
+        p = Page(self, "USB serial port", lambda c: (
+            "usb.c / usb.h: a serial port (CDC ACM) on the chip's native USB "
+            f"({'the native USB port' if c['target'] == 'zero' else 'the USB connector'}, "
+            "PA24 / PA25). usb_write(), usb_read(), usb_connected(); the computer sees a COM "
+            "port, the baud rate does not matter. Needs the 48 MHz clock."))
+        d = lambda c: c["usb"]                              # noqa: E731
+        p.check("Use the native USB as a serial port", d, "on")
+        on = lambda c: c["usb"]["on"]                       # noqa: E731
+        p.spin("Vendor ID", d, "vid", 0, 0xFFFF, hexa=True, en=on)
+        p.spin("Product ID", d, "pid", 0, 0xFFFF, hexa=True, en=on)
+        p.text("Manufacturer", d, "manufacturer", en=on, maxlen=40)
+        p.text("Product", d, "product", en=on, maxlen=40)
+        p.check("Serial number: the chip's ID", d, "serial", en=on,
+                tip="The chip's 128 bit unique ID in hex as the USB serial number")
+        p.combo("Receive buffer", d, "rx_buf", [(n, f"{n} bytes") for n in sg.USB_BUFS], en=on)
+        p.check("printf() / scanf() through USB", d, "stdio", en=on)
+        p.check("1200 baud: reset to the bootloader", d, "touch", en=on,
+                tip="As the Arduino core: opening the port at 1200 baud and closing it starts "
+                    "the bootloader, so an upload needs no press on RESET")
+        p.info(lambda c: "" if not on(c) else (
+            "0x2341 is Arduino's vendor ID with the board's product ID: the computer and the "
+            "upload find the board as with an Arduino sketch. A product of your own needs IDs "
+            "of its own." if c["usb"]["vid"] == 0x2341 else
+            "Your own vendor and product ID."))
         return p
 
 

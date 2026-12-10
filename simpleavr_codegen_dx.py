@@ -36,11 +36,12 @@ import simpleavr_codegen_dx_data as dd
 KIND_COLORS = dict(_KC, logic="#b39ddb", event="#ffab91")
 
 ARCH = "avrdx"
-FAMILY_NAME = {"DA": "AVR DA", "DB": "AVR DB", "DD": "AVR DD", "DU": "AVR DU", "EB": "AVR EB"}
+FAMILY_NAME = {"DA": "AVR DA", "DB": "AVR DB", "DD": "AVR DD", "DU": "AVR DU", "EA": "AVR EA",
+               "EB": "AVR EB", "LA": "AVR LA", "SD": "AVR SD"}
 TARGETS = tuple((tg, f"{FAMILY_NAME[v[0]]}, {v[4]}") for tg, v in dd.PACKAGES.items())
 FLASH_SIZES = tuple(sorted({v[0] for v in dd.DEVICES.values()}, reverse=True))   # KB
 F_MAX = 24_000_000
-_DEV_RE = re.compile(r"^avr(\d+)(da|db|dd|du|eb)(\d+)(s?)$")
+_DEV_RE = re.compile(r"^avr(\d+)(da|db|dd|du|ea|eb|la|sd)(\d+)(s?)$")
 
 
 # ── devices ──────────────────────────────────────────────────────────────────
@@ -110,7 +111,7 @@ def feat(cfg_or_target, key):
 
 
 def f_max(cfg_or_target):
-    return 20_000_000 if family(cfg_or_target) == "EB" else F_MAX
+    return F_MAX if family(cfg_or_target) in ("DA", "DB", "DD", "DU") else 20_000_000
 
 
 def device_text(cfg):
@@ -190,7 +191,7 @@ LEGEND = (("gnd", "GND"), ("vcc", "VDD, VDDIO2, VUSB"), ("avcc", "AVDD"),
 # the instances: the code generator's key and its kind
 KINDS = {"USART": "uart", "SPI": "spi", "TWI": "i2c", "TCA": "timer", "TCB": "timer",
          "TCD": "timer", "TCE": "timer", "TCF": "timer", "AC": "analog", "ZCD": "analog",
-         "LUT": "logic", "EVOUT": "event", "OP": "analog"}
+         "LUT": "logic", "EVOUT": "event", "OP": "analog", "HEART": "event"}
 SIGNAL_TEXT = {"TXD": "TX", "RXD": "RX"}
 # the signals that switching an instance on takes
 DEFAULT_SIGNALS = {"USART": ("TXD", "RXD"), "SPI": ("MOSI", "MISO", "SCK"),
@@ -206,6 +207,7 @@ ALL_INSTANCES = tuple(sorted({i for v in dd.INSTANCES.values() for i in v},
                              key=lambda s: (re.sub(r"\d", "", s), s)))
 ROUTED_INSTANCES = tuple(sorted({i for v in dd.ROUTES.values() for i in v}))
 EVOUTS = tuple(i.lower() for i in ROUTED_INSTANCES if i.startswith("EVOUT"))
+HEARTS = tuple(i.lower() for i in ROUTED_INSTANCES if i == "HEART")   # the AVR SD's heartbeat
 TIMERS = tuple(i.lower() for i in ALL_INSTANCES if i.startswith(("TCA", "TCB", "TCE", "TCF")))
 USARTS = tuple(i.lower() for i in ALL_INSTANCES if i.startswith("USART"))
 SPIS = tuple(i.lower() for i in ALL_INSTANCES if i.startswith("SPI"))
@@ -242,6 +244,8 @@ for _i in ROUTED_INSTANCES:
         _long = {"OUT": f"{_i} output"}.get(_s, f"{_i} {_s}")
         FUNCS[f"{_i.lower()}_{_s.lower()}"] = (_long, f"{_i} {SIGNAL_TEXT.get(_s, _s)}",
                                                KINDS[_base(_i)], _i.lower())
+if "heart_out" in FUNCS:
+    FUNCS["heart_out"] = ("Heartbeat output (ERRCTRL HEART, open drain)", "HEART", "event", "heart")
 ROUTED = {f: (FUNCS[f][3].upper(), f.split("_", 1)[1].upper()) for f in FUNCS
           if FUNCS[f][3] and FUNCS[f][3].upper() in ROUTED_INSTANCES}
 # inputs at fixed pins
@@ -456,7 +460,8 @@ OSCHF_FREQS = (1_000_000, 2_000_000, 3_000_000, 4_000_000, 8_000_000, 12_000_000
 
 def oschf_freqs(cfg_or_target):
     """The OSCHF frequencies: FRQSEL 1 .. 24 MHz, the AVR EB's OSCHF is 20 MHz."""
-    return OSCHF_FREQS if feat(cfg_or_target, "frqsel") else (20_000_000,)
+    fs = feat(cfg_or_target, "frqsel")         # FRQSEL steps in MHz; none: 20 MHz (EA, EB, LA)
+    return tuple(m * 1_000_000 for m in fs) if fs else (20_000_000,)
 
 
 def clocks(cfg_or_target):
@@ -576,6 +581,32 @@ def adc_new(cfg_or_target):
 def adc_gain(cfg):
     return int(cfg["adc"].get("gain", 1)) if feat(cfg, "adc_pga") else 1
 USB_TEST_VID, USB_TEST_PID = 0x1209, 0x0001   # pid.codes' test IDs: for the desk only
+# the AVR SD's error controller: (channel name, text, CRITICAL recommended); ESF bit = index
+ERR_CHANNELS = (
+    ("VREGFAIL", "Regulator over / under voltage (SLPCTRL)", True),
+    ("BUSERR", "Bus error, data bus parity (CPU)", True),
+    ("RAM2", "RAM ECC multi-bit / comparator error (RAMCTRL)", True),
+    ("FLASH2", "Flash ECC double-bit / comparator error (NVMCTRL)", True),
+    ("OPC", "Illegal opcode, instruction bus parity (CPU)", True),
+    ("SPLIM", "Stack pointer limit (CPU)", False),
+    ("RAM1", "RAM ECC single-bit error, corrected (RAMCTRL)", False),
+    ("FLASH1", "Flash ECC single-bit error, corrected (NVMCTRL)", False),
+    ("VREGWARN", "Regulator monitor warnings, aborted sleep (SLPCTRL)", False),
+    ("CFD0", "Clock failure detection 0 (CLKCTRL)", False),
+    ("CFD1", "Clock failure detection 1 (CLKCTRL)", False),
+    ("CFM0", "Clock frequency measurement 0 (CLKCTRL)", False),
+    ("CFM1", "Clock frequency measurement 1 (CLKCTRL)", False),
+    ("SWDT", "Synchronous watchdog (SWDT)", True),
+    ("EEPROM", "EEPROM ECC error (NVMCTRL)", False),
+    ("EVSYS0", "Event system input 0 (user ERRCTRL0)", False),
+    ("EVSYS1", "Event system input 1 (user ERRCTRL1)", False))
+ERR_LEVELS = (("CRITICAL", "Critical: reset (FAULT)"),
+              ("NONCRITICAL", "Noncritical: interrupt (ALARM)"),
+              ("NOTIFICATION", "Notification: flag only"))
+SWDT_MODES = (("clock", "Counts clock cycles (CLK_PER)"),
+              ("instruction", "Counts executed instructions"))
+SWDT_MAX = 0xFFFFFF                             # the 24 bit counter
+SWDT_WINDOW_MAX = 0xFFFF                        # the 16 bit window
 USB_VUSB = (("reg", "USB regulator (VDD 5 V)"), ("vdd", "At VDD (3.3 V)"))
 RTC_PERIODS = tuple((n, f"{n} cycles" + (f" ({n * 1000 / 32768:.4g} ms)" if n < 32768 else
                                           " (1 s)")) for n in (4, 8, 16, 32, 64, 128, 256,
@@ -673,7 +704,7 @@ def default_config(target="da28", flash=128, s=False):
         "routes": {i.lower(): route_order(target, i)[0] for i in dd.ROUTES[target]},
         "adc": {"ref": "vdd", "aref_mv": 2500, "res": adc_bits(target)[0], "samplen": 0,
                 "accum": 1, "temp": False, "gain": 1, "start": "soft", "ev_ch": 0,
-                "ev_in": ""},
+                "ev_in": "", "adc1": False},
         "dac": {"ref": "vdd"},
         "nvm": {"on": False},
         "rtc": {"on": False, "clock": "osc32k", "period": 1024, "irq": True, "pit": True,
@@ -686,6 +717,12 @@ def default_config(target="da28", flash=128, s=False):
         "acref": {"ref": "2v048"},              # VREF.ACREF: the DACREF of the comparators
         "ccl": {"seq": ["DISABLE"] * 3},        # the sequencers of LUT0/1, 2/3, 4/5
         "evsys": {"ch": [{"gen": "OFF", "users": ["OFF"] * 3} for _ in range(10)]},
+        # AVR SD: the error controller, the synchronous watchdog
+        "safety": {"on": True, "timeout": 255, "inttype": "int",
+                   "levels": ["CRITICAL" if k else "NONCRITICAL" for _, _, k in ERR_CHANNELS],
+                   "float": [bool(k) for _, _, k in ERR_CHANNELS],
+                   "swdt": False, "swdt_mode": "clock", "swdt_reset": 200_000,
+                   "swdt_window": SWDT_WINDOW_MAX, "swdt_lock": False},
     }
     for i in ALL_INSTANCES_LOWER:              # all: the pages read them on any target
         if i.startswith("usart"):
@@ -866,14 +903,14 @@ def modules(cfg, lang="c"):
             out.append(i)
     if any(used(cfg, t) for t in TIMERS + TCDS if has(cfg, t)):
         out.append("timer")
-    for m in ("adc", "dac", "rtc", "ac", "zcd", "ccl", "evsys", "opamp", "usb", "nvm"):
+    for m in ("adc", "dac", "rtc", "ac", "zcd", "ccl", "evsys", "opamp", "usb", "nvm", "safety"):
         if used(cfg, m):
             out.append(m)
     return out
 
 
 MODULES = ("gpio",) + USARTS + SPIS + TWIS + ("timer", "adc", "dac", "rtc", "ac", "zcd", "ccl",
-                                              "evsys", "opamp", "usb", "nvm")
+                                              "evsys", "opamp", "usb", "nvm", "safety")
 GROUPS = {"ac": ACS, "zcd": ZCDS, "ccl": LUTS, "opamp": OPS}
 
 
@@ -985,8 +1022,11 @@ def used(cfg, per):
         return any(used(cfg, i) for i in GROUPS[per] if has(cfg, i))
     if per == "evsys":
         return bool(evsys_used(cfg))
-    if per in EVOUTS:
+    if per in EVOUTS + HEARTS:
         return bool(pins_of(cfg, per))
+    if per == "safety":
+        sf = cfg["safety"]
+        return bool(feat(cfg, "safety")) and (sf["on"] or sf["swdt"] or used(cfg, "heart"))
     if per in ALL_INSTANCES_LOWER and not has(cfg, per):
         return False
     if per in TIMERS + TCDS + ACS + ZCDS + LUTS + OPS:
@@ -1379,7 +1419,8 @@ def adc_channels(cfg):
            for p in func_pins(cfg, "ain")]
     if cfg["adc"]["temp"]:
         out.append(("TEMP", "ADC_MUXPOS_TEMPSENSE_gc"))
-    out.append(("GND", "ADC_MUXPOS_GND_gc"))
+    if "GND" in feat(cfg, "adc_mux"):
+        out.append(("GND", "ADC_MUXPOS_GND_gc"))
     for m in ("VDDDIV10", "VDD10", "VDDIO2DIV10"):
         if m in feat(cfg, "adc_mux"):
             out.append(("VDDDIV10" if m == "VDD10" else m, f"ADC_MUXPOS_{m}_gc"))
@@ -1390,6 +1431,18 @@ def adc_channels(cfg):
             if p in dd.AIN[cfg["target"]]:
                 out.append((f"{o.upper()}_OUT", f"ADC_MUXPOS_AIN{dd.AIN[cfg['target']][p]}_gc"))
     return out
+
+
+def adc1_used(cfg):
+    return bool(feat(cfg, "adc1_ain")) and bool(cfg["adc"].get("adc1")) and used(cfg, "adc")
+
+
+def adc1_channels(cfg):
+    """[(name, MUXPOS macro)] of the ADC inputs that ADC1 (AVR SD) reaches."""
+    a1 = feat(cfg, "adc1_ain") or {}
+    return [(pin_name(cfg, p).upper(), f"ADC_MUXPOS_AIN{a1[p]}_gc")
+            for p in func_pins(cfg, "ain") if p in a1] + ([("GND", "ADC_MUXPOS_GND_gc")]
+                                   if "GND" in feat(cfg, "adc_mux") else [])
 
 
 def ref_mv(cfg, ref):
@@ -1861,6 +1914,30 @@ def check(cfg, f_cpu=None):
         if pins_of(cfg, eo) and ev_user_channel(cfg, f"EVSYS{eo.upper()}") is None:
             out.append(("warning", f"{eo.upper()}: the pin is set, but no event channel "
                         "drives it (user EVSYS" + eo.upper() + ")."))
+    # AVR SD: error controller, synchronous watchdog, ADC1
+    if feat(cfg, "safety"):
+        sf = cfg["safety"]
+        if used(cfg, "heart") and not sf["on"]:
+            out.append(("error", "Heartbeat: needs the error controller set up (Safety page)."))
+        if sf["on"] and int(sf["timeout"]) == 0:
+            out.append(("warning", "Error controller: time-out 0: a noncritical error resets at "
+                        "once (no ALARM state)."))
+        if sf["on"] and "CRITICAL" not in sf["levels"][:5]:
+            out.append(("warning", "Error controller: none of the channels 0 .. 4 is critical "
+                        "(recommended: VREGFAIL, BUSERR, RAM2, FLASH2, OPC)."))
+        if sf["swdt"]:
+            n, w = int(sf["swdt_reset"]), int(sf["swdt_window"])
+            if not 1 <= n <= SWDT_MAX:
+                out.append(("error", f"SWDT: the reset value is 1 .. {SWDT_MAX}."))
+            if not 1 <= w <= SWDT_WINDOW_MAX:
+                out.append(("error", f"SWDT: the window is 1 .. {SWDT_WINDOW_MAX} (0: CLEAR "
+                            "is never accepted)."))
+            if sf["on"] and sf["levels"][13] == "NOTIFICATION":
+                out.append(("warning", "SWDT: its error channel is only a notification: "
+                            "an expired watchdog does nothing."))
+        if cfg["adc"].get("adc1") and used(cfg, "adc") and len(adc1_channels(cfg)) < 2:
+            out.append(("warning", "ADC1 reaches none of the ADC input pins (it has "
+                        f"{', '.join(feat(cfg, 'adc1_ain'))})."))
     # OPAMP
     for o in OPS:
         if not (has(cfg, o) and used(cfg, o)):
@@ -1913,6 +1990,13 @@ def _route_lines(cfg, inst, ind="    "):
 
 def has_route(cfg, per):
     return per in cfg["routes"]
+
+
+def _usart_flags(cfg):
+    """The 'data register empty' and 'receive complete' tests: STATUS, or INTFLAGS (AVR LA)."""
+    if feat(cfg, "usart2"):
+        return "INTFLAGS & USART_DRE_bm", "INTFLAGS & USART_RXC_bm"
+    return "STATUS & USART_DREIF_bm", "STATUS & USART_RXCIF_bm"
 
 
 def _dirset(pins, ind="    "):
@@ -2018,9 +2102,10 @@ class _Gen:
             hz = s["xtal_hz"]
             rng = "8M" if hz <= 8_000_000 else "16M" if hz <= 16_000_000 else \
                 "24M" if hz <= 24_000_000 else "32M"
+            fr = f"CLKCTRL_FRQRANGE_{rng}_gc | " if feat(c, "xfrqrange") else ""
             cc += [f"    /* the crystal ({fmt_hz(hz)}) at XTALHF1 / XTALHF2 */",
-                   f"    _PROTECTED_WRITE(CLKCTRL.XOSCHFCTRLA, CLKCTRL_FRQRANGE_{rng}_gc | "
-                   "CLKCTRL_CSUTHF_4K_gc | CLKCTRL_ENABLE_bm);"]
+                   f"    _PROTECTED_WRITE(CLKCTRL.XOSCHFCTRLA, {fr}"
+                   f"{feat(c, 'csut4k')} | CLKCTRL_ENABLE_bm);"]
         elif src == "extclk" and feat(c, "xoschf"):
             cc += [f"    /* an external clock ({fmt_hz(s['extclk_hz'])}) at EXTCLK */",
                    "    _PROTECTED_WRITE(CLKCTRL.XOSCHFCTRLA, CLKCTRL_SELHF_bm | "
@@ -2059,6 +2144,8 @@ class _Gen:
         if s["reset_flags"]:
             cc += ["    system_reset_flags = RSTCTRL.RSTFR;",
                    "    RSTCTRL.RSTFR = system_reset_flags;   /* clear them for the next start */"]
+        if "safety" in mods:
+            cc.append("    safety_init();   /* first: the error controller (AVR SD) */")
         cc.append("    clock_init();")
         if s["wdt"] != "off":
             win = s["wdt_window"] if s["wdt_window"] in dict(WDT_WINDOWS) else "OFF"
@@ -2068,7 +2155,23 @@ class _Gen:
                       f"   /* {dict(WDT_PERIODS)[s['wdt_period']]}" +
                       (f"; no wdr in the first {dict(WDT_WINDOWS)[win][11:]}"
                        if win != "OFF" else "") + " */")
-        if s["crc"]:
+        if s["crc"] and feat(c, "crcscan2"):     # AVR LA / SD: scans in idle sleep only
+            cc += ["    /* the CRC of the flash (CRC-16-CCITT, BOOT section: the whole flash when "
+                   "fuse BOOTSIZE = 0; its value", "       in the last two bytes, written by a "
+                   "post-build step). The scan runs in idle sleep. */",
+                   "    CRCSCAN.INTCTRL = CRCSCAN_DONE_bm;",
+                   "    CRCSCAN.CTRLA = CRCSCAN_SRC_BOOT_gc | CRCSCAN_CRCSEL_CRC16_gc | "
+                   "CRCSCAN_ENABLE_bm;",
+                   "    SLPCTRL.CTRLA = SLPCTRL_SMODE_IDLE_gc | SLPCTRL_SEN_bm;",
+                   "    while (CRCSCAN.STATUSA & CRCSCAN_BUSY_bm) {",
+                   "        sei();                      /* the next instruction still runs */",
+                   "        __asm__ __volatile__(\"sleep\");", "        cli();", "    }",
+                   "    SLPCTRL.CTRLA = 0;", "    CRCSCAN.INTCTRL = 0;",
+                   "    flash_ok = (CRCSCAN.STATUSA & CRCSCAN_OK_bm) != 0;"]
+            isr += ["ISR(CRCSCAN_INT_vect)", "{",
+                    "    CRCSCAN.INTFLAGS = CRCSCAN_DONE_bm | CRCSCAN_PERIOD_bm;   /* the scan is "
+                    "done: wakes up */", "}", ""]
+        elif s["crc"]:
             cc += ["    /* the CRC of the flash (CRC-16-CCITT; its value is in the last two bytes, "
                    "written by a post-build step) */",
                    "    CRCSCAN.CTRLB = CRCSCAN_SRC_FLASH_gc;",
@@ -2090,7 +2193,7 @@ class _Gen:
             cc.append(f"    CPUINT.LVL1VEC = {s['irq_hi']}_vect_num;   /* high priority (level 1) */")
         if s["irq_rr"]:
             cc.append("    _PROTECTED_WRITE(CPUINT.CTRLA, CPUINT_LVL0RR_bm);   /* round robin */")
-        cc += [f"    {m}_init();" for m in mods]
+        cc += [f"    {m}_init();" for m in mods if m != "safety"]
         cc += _ub("init")
         if s["sei"]:
             cc.append("    sei();")
@@ -2190,6 +2293,7 @@ class _Gen:
             return self._usart_mspi(u, fs, reg, real)
         irq = s["rx_irq"] and rx
         stdio = s["stdio"] and tx
+        dre, rxc = _usart_flags(c)
         h = [f"void {u}_init(void);"]
         if mode == "onewire":
             h.append("/* one-wire: every byte sent comes back in the receiver too */")
@@ -2254,13 +2358,28 @@ class _Gen:
         else:
             cc.append(f"    {U}.BAUD = {reg};   /* 64 * {self.f} / ({8 if s['clk2x'] else 16} * "
                       f"{s['baud']}): {real:.0f} baud, {err:+.2f} % */")
-        cc.append(f"    {U}.CTRLC = {' | '.join(ctrlc)};")
-        ctrla = (["USART_RXCIE_bm"] if irq else []) + \
-            (["USART_RS485_ENABLE_gc"] if mode == "rs485" else []) + \
-            (["USART_LBME_bm"] if mode == "onewire" else [])
-        if ctrla:
-            cc.append(f"    {U}.CTRLA = {' | '.join(ctrla)};")
-        cc.append(f"    {U}.CTRLB = {' | '.join(ctrlb)};")
+        if feat(c, "usart2"):                   # AVR LA: mode in CTRLA, ENABLE last
+            a2 = ["USART_CMODE_SYNCHOST_gc" if sync else "USART_CMODE_ASYNCHRONOUS_gc",
+                  "USART_CSIG_RS485_gc" if mode == "rs485" else "USART_CSIG_NORMAL_gc"]
+            d2 = [ctrlc[1], ctrlc[2], ctrlc[3]]
+            cc += [f"    {U}.CTRLA = {' | '.join(a2)};",
+                   f"    {U}.CTRLB = {' | '.join(ctrlb[:-1] if mode != 'onewire' else ctrlb[:-2])};",
+                   f"    {U}.CTRLC = USART_FORM_NORMAL_gc | " +
+                   ("USART_SAMPR_8X_gc;" if s["clk2x"] and not sync else "USART_SAMPR_16X_gc;"),
+                   f"    {U}.CTRLD = {' | '.join(d2)};"]
+            if mode == "onewire":
+                cc.append(f"    {U}.CTRLE = USART_LBME_bm | USART_ODME_bm;   /* one-wire */")
+            if irq:
+                cc.append(f"    {U}.INTCTRL = USART_RXC_bm;")
+            cc.append(f"    {U}.CTRLA |= USART_ENABLE_bm;")
+        else:
+            cc.append(f"    {U}.CTRLC = {' | '.join(ctrlc)};")
+            ctrla = (["USART_RXCIE_bm"] if irq else []) + \
+                (["USART_RS485_ENABLE_gc"] if mode == "rs485" else []) + \
+                (["USART_LBME_bm"] if mode == "onewire" else [])
+            if ctrla:
+                cc.append(f"    {U}.CTRLA = {' | '.join(ctrla)};")
+            cc.append(f"    {U}.CTRLB = {' | '.join(ctrlb)};")
         if stdio:
             cc.append(f"    stdout = &{u}_stream;")
             if rx:
@@ -2268,7 +2387,7 @@ class _Gen:
         cc += _ub("init") + ["}", ""]
         if tx:
             cc += [f"void {u}_putc(char c)", "{",
-                   f"    while (!({U}.STATUS & USART_DREIF_bm))", "        ;",
+                   f"    while (!({U}.{dre}))", "        ;",
                    f"    {U}.TXDATAL = (uint8_t)c;", "}", "",
                    f"void {u}_puts(const char *s)", "{", "    while (*s)",
                    f"        {u}_putc(*s++);", "}", "",
@@ -2286,11 +2405,11 @@ class _Gen:
                    "}", ""]
         elif rx:
             cc += [f"uint16_t {u}_available(void)", "{",
-                   f"    return ({U}.STATUS & USART_RXCIF_bm) ? 1 : 0;", "}", "",
+                   f"    return ({U}.{rxc}) ? 1 : 0;", "}", "",
                    f"int16_t {u}_read(void)", "{",
-                   f"    if (!({U}.STATUS & USART_RXCIF_bm))", "        return -1;",
+                   f"    if (!({U}.{rxc}))", "        return -1;",
                    f"    return {U}.RXDATAL;", "}", "", f"uint8_t {u}_getc(void)", "{",
-                   f"    while (!({U}.STATUS & USART_RXCIF_bm))", "        ;",
+                   f"    while (!({U}.{rxc}))", "        ;",
                    f"    return {U}.RXDATAL;", "}", ""]
         cc += _ub("functions", "") + [""]
         return hdr, "\n".join(cc)
@@ -2317,14 +2436,25 @@ class _Gen:
             p = fs[f"{u}_xck"]
             cc.append(f"    PORT{p[1]}.PIN{p[2]}CTRL |= PORT_INVEN_bm;   /* CPOL 1: XCK idles "
                       "high */")
-        ctrlc = ["USART_CMODE_MSPI_gc"] + (["USART_UDORD_bm"] if s["order"] == "lsb" else []) + \
-            (["USART_UCPHA_bm"] if m & 1 else [])
-        cc += [f"    {U}.BAUD = {reg};   /* SCK {fmt_hz(real)} */",
-               f"    {U}.CTRLC = {' | '.join(ctrlc)};",
-               f"    {U}.CTRLB = USART_RXEN_bm | USART_TXEN_bm;"] + _ub("init") + ["}", "",
+        dre, rxc = _usart_flags(c)
+        if feat(c, "usart2"):                   # AVR LA
+            cc += [f"    {U}.BAUD = {reg};   /* SCK {fmt_hz(real)} */",
+                   f"    {U}.CTRLA = USART_CMODE_SPIHOST_gc;",
+                   f"    {U}.CTRLB = USART_RXEN_bm | USART_TXEN_bm;",
+                   f"    {U}.CTRLC = " + ("USART_DORD_LSB_gc" if s["order"] == "lsb" else
+                                         "USART_DORD_MSB_gc") +
+                   (" | USART_CPHA_TRAILEDGE_gc;" if m & 1 else " | USART_CPHA_LEADEDGE_gc;"),
+                   f"    {U}.CTRLA |= USART_ENABLE_bm;"]
+        else:
+            ctrlc = ["USART_CMODE_MSPI_gc"] + (["USART_UDORD_bm"] if s["order"] == "lsb" else []) + \
+                (["USART_UCPHA_bm"] if m & 1 else [])
+            cc += [f"    {U}.BAUD = {reg};   /* SCK {fmt_hz(real)} */",
+                   f"    {U}.CTRLC = {' | '.join(ctrlc)};",
+                   f"    {U}.CTRLB = USART_RXEN_bm | USART_TXEN_bm;"]
+        cc += _ub("init") + ["}", "",
                f"uint8_t {u}_transfer(uint8_t b)", "{",
-               f"    while (!({U}.STATUS & USART_DREIF_bm))", "        ;",
-               f"    {U}.TXDATAL = b;", f"    while (!({U}.STATUS & USART_RXCIF_bm))", "        ;",
+               f"    while (!({U}.{dre}))", "        ;",
+               f"    {U}.TXDATAL = b;", f"    while (!({U}.{rxc}))", "        ;",
                f"    return {U}.RXDATAL;", "}", "",
                f"void {u}_transfer_buf(const uint8_t *tx, uint8_t *rx, uint16_t len)", "{",
                "    for (uint16_t i = 0; i < len; i++) {",
@@ -2715,7 +2845,7 @@ class _Gen:
                f"    uint8_t per = ch < 3 ? {T}.SPLIT.LPER : {T}.SPLIT.HPER;",
                f"    {t}_set_compare(ch, (uint8_t)((uint16_t)per * percent / 100));", "}", ""]
         if k["irq"]:
-            cc += [f"ISR({T}_LUNF_vect)", "{",
+            cc += [f"ISR({T}_OVF_vect)   /* LUNF: the low byte's underflow (the OVF vector) */", "{",
                    f"    {T}.SPLIT.INTFLAGS = TCA_SPLIT_LUNF_bm;"] + \
                 _ub(f"{t}_underflow") + ["}", ""]
         return cc
@@ -2774,10 +2904,8 @@ class _Gen:
             _ub(f"{t}_init") + ["}", "",
                f"void {t}_set_compare(uint8_t ch, uint16_t value)", "{",
                "    switch (ch) {",
-               f"    case 0: {T}.CMP0BUF = value; break;",
-               f"    case 1: {T}.CMP1BUF = value; break;",
-               f"    case 2: {T}.CMP2BUF = value; break;",
-               f"    case 3: {T}.CMP3BUF = value; break;",
+               ] + [f"    case {n}: {T}.CMP{n}BUF = value; break;"
+                    for n in range(feat(c, "tce_ch") or 4)] + [
                "    default: break;", "    }", "}", "",
                f"void {t}_set_duty(uint8_t ch, uint8_t percent)", "{",
                f"    {t}_set_compare(ch, (uint16_t)((uint32_t){T}.PER * percent / 100));",
@@ -3064,6 +3192,8 @@ class _Gen:
         ev = a["start"] == "event"
         if ev:
             h = h[:-5] + self._adc_ev_h(bits, acc, gain)
+        a1h, a1i, a1f = self._adc1(bits, acc, mode, div)
+        h += a1h
         hdr = _header("adc.h", f"ADC0: {bits} bit, reference "
                       f"{dict(ADC_REFS)[a['ref']]}", h)
         cc = _head("adc.c", f"ADC0: {bits} bit, single ended" +
@@ -3086,16 +3216,16 @@ class _Gen:
         if gain > 1:
             cc.append(f"    ADC0.PGACTRL = ADC_GAIN_{gain}X_gc | ADC_PGABIASSEL_100PCT_gc | "
                       "ADC_PGAEN_bm;")
-        cc += ["    ADC0.CTRLA = ADC_ENABLE_bm;"]
+        cc += ["    ADC0.CTRLA = ADC_ENABLE_bm;"] + a1i
         if ev:
             cc += [f"    ADC0.MUXPOS = ADC_CH_{a['ev_in']}{via};",
                    "    ADC0.INTCTRL = ADC_RESRDY_bm;",
-                   f"    ADC0.COMMAND = ADC_MODE_{mode}_gc | ADC_START_EVENT_TRIGGER_gc;   /* a "
+                   f"    ADC0.COMMAND = ADC_MODE_{mode}_gc | {feat(c, 'adc_evstart')};   /* a "
                    f"conversion at each event of channel {a['ev_ch']} */"] + _ub("init") + \
                 ["}", "", "ISR(ADC0_RESRDY_vect)", "{",
                  "    adc_value = (uint16_t)(ADC0.RESULT" + (f" / {acc}" if acc > 1 else "") +
                  ");", "    ADC0.INTFLAGS = ADC_RESRDY_bm;", "    adc_new = 1;"] + \
-                _ub("adc_result") + ["}", ""] + _ub("functions", "") + [""]
+                _ub("adc_result") + ["}", ""] + a1f + _ub("functions", "") + [""]
             return hdr, "\n".join(cc)
         cc += _ub("init") + \
             ["}", "", "uint16_t adc_read(uint8_t ch)", "{",
@@ -3106,9 +3236,32 @@ class _Gen:
              "    return (uint16_t)(ADC0.RESULT" + (f" / {acc}" if acc > 1 else "") + ");",
              "}", "", "uint16_t adc_read_mv(uint8_t ch)", "{",
              "    return (uint16_t)((uint32_t)adc_read(ch) * ADC_VREF_MV" +
-             (" / ADC_GAIN" if gain > 1 else "") + f" >> {bits});", "}", ""] + \
+             (" / ADC_GAIN" if gain > 1 else "") + f" >> {bits});", "}", ""] + a1f + \
             _ub("functions", "") + [""]
         return hdr, "\n".join(cc)
+
+    def _adc1(self, bits, acc, mode, div):
+        """The AVR SD's ADC1 (a second ADC to check ADC0): the same settings, its own inputs."""
+        c = self.c
+        if not adc1_used(c):
+            return [], [], []
+        h = ["", "/* ADC1: a second ADC with the same settings, e.g. to check ADC0 at the same "
+             "input */"] + [f"#define ADC1_CH_{n} {m}" for n, m in adc1_channels(c)] + \
+            ["uint16_t adc1_read(uint8_t ch);", "uint16_t adc1_read_mv(uint8_t ch);"]
+        a = c["adc"]
+        i = ["    ADC1.CTRLC = ADC_REFSEL_" + REF_GC[a["ref"]] + "_gc;",
+             f"    ADC1.CTRLB = ADC_PRESC_DIV{div}_gc;", f"    ADC1.CTRLE = {int(a['samplen'])};",
+             "    ADC1.CTRLF = " + (f"ADC_SAMPNUM_ACC{acc}_gc;" if acc > 1 else
+                                    "ADC_SAMPNUM_NONE_gc;"),
+             "    ADC1.CTRLA = ADC_ENABLE_bm;"]
+        f = ["uint16_t adc1_read(uint8_t ch)", "{", "    ADC1.MUXPOS = ch;",
+             "    ADC1.INTFLAGS = ADC_RESRDY_bm;",
+             f"    ADC1.COMMAND = ADC_MODE_{mode}_gc | ADC_START_IMMEDIATE_gc;",
+             "    while (!(ADC1.INTFLAGS & ADC_RESRDY_bm))", "        ;",
+             "    return (uint16_t)(ADC1.RESULT" + (f" / {acc}" if acc > 1 else "") + ");",
+             "}", "", "uint16_t adc1_read_mv(uint8_t ch)", "{",
+             f"    return (uint16_t)((uint32_t)adc1_read(ch) * ADC_VREF_MV >> {bits});", "}", ""]
+        return h, i, f
 
     # ── DAC ──
     def dac(self):
@@ -3190,9 +3343,104 @@ class _Gen:
         cc += _ub("init") + ["}", ""] + isr + _ub("functions", "") + [""]
         return hdr, "\n".join(cc)
 
+    # ── AVR SD: error controller, synchronous watchdog, RAM ECC, heartbeat ──
+    def safety(self):
+        c = self.c
+        sf = c["safety"]
+        heart = used(c, "heart")
+        h = ["/* first in system_init(): the error controller times out 1020 clocks after the start */",
+             "void safety_init(void);", "",
+             "/* the error channels flagged at the start, before safety_init() "
+             "(ERRCTRL.ESF: ERRCTRL_ESFn_bm, n = channel) */",
+             "extern uint32_t safety_start_errors;",
+             "/* the noncritical errors the interrupt has seen since the start */",
+             "extern volatile uint32_t safety_errors;", "",
+             "/* the cause of the last error reset (ERRCTRL_CAUSE_xxx_gc); only a power-on "
+             "clears it */",
+             "static inline uint8_t safety_reset_cause(void)", "{",
+             "    return ERRCTRL.CAUSE & ERRCTRL_CAUSE_gm;", "}",
+             "/* the state: ERRCTRL_STATE_NORMAL_gc, _ALARM_gc (a noncritical error is open) */",
+             "static inline uint8_t safety_state(void)", "{",
+             "    return ERRCTRL.CTRLA & ERRCTRL_STATE_gm;", "}"]
+        if sf["swdt"]:
+            h += ["", "/* the synchronous watchdog: swdt_preclear() first (e.g. at the start of "
+                  "the main loop),", " * then swdt_clear() while the window is open (counter < "
+                  f"{int(sf['swdt_window'])}), e.g. at its end */",
+                  "static inline void swdt_preclear(void)", "{",
+                  "    _PROTECTED_WRITE(SWDT.COMMAND, SWDT_COMMAND_PRECLEAR_gc);", "}",
+                  "static inline void swdt_clear(void)", "{",
+                  "    _PROTECTED_WRITE(SWDT.COMMAND, SWDT_COMMAND_CLEAR_gc);", "}",
+                  "/* the counter (counts down to 0: an SWDT error) */",
+                  "static inline uint32_t swdt_count(void)", "{", "    return SWDT.CNT;", "}"]
+        hdr = _header("safety.h", "AVR SD: error controller (ERRCTRL)" +
+                      (", synchronous watchdog (SWDT)" if sf["swdt"] else "") +
+                      (", heartbeat" if heart else ""), h,
+                      includes=("<stdint.h>", "<avr/io.h>", "<avr/xmega.h>"))
+        cc = _head("safety.c", "AVR SD: error controller (ERRCTRL), synchronous watchdog (SWDT), "
+                   "RAM ECC errors (RAMCTRL)") + \
+            ["#include <avr/io.h>", "#include <avr/interrupt.h>", "#include <avr/xmega.h>",
+             '#include "safety.h"', ""] + _ub("includes", "") + ["",
+             "uint32_t safety_start_errors;", "volatile uint32_t safety_errors;", "",
+             "void safety_init(void)", "{",
+             "    safety_start_errors = ERRCTRL.ESF;",
+             "    ERRCTRL.ESF = safety_start_errors;   /* clear (stays set while its source has "
+             "the error) */"]
+        nmi = sf["inttype"] == "nmi"
+        if sf["on"]:
+            to = int(sf["timeout"])
+            cc += ["    while ((ERRCTRL.CTRLA & ERRCTRL_STATE_gm) != ERRCTRL_STATE_NORMAL_gc)",
+                   "        ;                           /* an open start error: NORMAL, or the "
+                   "time-out resets */",
+                   "    _PROTECTED_WRITE(ERRCTRL.CTRLA, ERRCTRL_STATE_CONFIG_gc);"]
+            for k, (nm, txt, _) in enumerate(ERR_CHANNELS):
+                lv = sf["levels"][k] if sf["levels"][k] in dict(ERR_LEVELS) else "NONCRITICAL"
+                cc.append(f"    ERRCTRL.ESC{nm} = ERRCTRL_ERRLVL_{lv}_gc" +
+                          (" | ERRCTRL_FLOAT_bm" if sf["float"][k] else "") +
+                          f";   /* {k}: {txt} */")
+            cc.append(f"    ERRCTRL.TIMEOUT = {to};   /* " + (
+                f"ALARM -> FAULT after {to * 4} clocks ({to * 4 / self.f * 1e6:.4g} us) */"
+                if to else "0: a noncritical error goes straight to FAULT */"))
+        if heart:
+            cc += _route_lines(c, "HEART") + \
+                [f"    /* the heartbeat at {', '.join(pins_of(c, 'heart'))}: 1 kHz, open drain "
+                 "(a pull-up at the pin) */"]
+        if sf["on"] or heart:
+            bits = ["ERRCTRL_STATE_NORMAL_gc", f"ERRCTRL_INTTYPE_{'NMI' if nmi else 'INT'}_gc"] + \
+                (["ERRCTRL_HEART_bm"] if heart else [])
+            cc.append(f"    _PROTECTED_WRITE(ERRCTRL.CTRLA, {' | '.join(bits)});")
+        if sf["swdt"]:
+            n, w = int(sf["swdt_reset"]), int(sf["swdt_window"])
+            ins = sf["swdt_mode"] == "instruction"
+            unit = "instructions" if ins else \
+                f"clocks, {n / self.f * 1e3:.4g} ms; window {w / self.f * 1e3:.4g} ms"
+            cc += ["    /* the synchronous watchdog: an error at 0, cleared by PRECLEAR + CLEAR "
+                   "(window: counter < WINDOW) */",
+                   f"    SWDT.RESET = {n}UL;   /* {unit} */",
+                   f"    SWDT.WINDOW = {w};",
+                   "    SWDT.CTRLA = " + ("SWDT_MODE_bm | " if ins else "") +
+                   ("SWDT_LOCK_bm | " if sf["swdt_lock"] else "") +
+                   "SWDT_ENABLE_bm;   /* only a reset stops it */"]
+        cc += _ub("init") + ["}", ""]
+        if sf["on"]:
+            cc += [f"ISR({'NMI' if nmi else 'ERRCTRL_INT'}_vect)", "{",
+                   "    /* a noncritical error (ALARM): handle it before the time-out, clear its "
+                   "source, then ESF */",
+                   "    uint32_t esf = ERRCTRL.ESF;", "    safety_errors |= esf;",
+                   "    if (esf & ERRCTRL_ESF13_bm)       /* SWDT: clears its flags, restarts it */",
+                   "        _PROTECTED_WRITE(SWDT.INTFLAGS, SWDT_ERROR_bm);",
+                   "    if (esf & (ERRCTRL_ESF2_bm | ERRCTRL_ESF6_bm)) {   /* RAM ECC */",
+                   "        uint8_t f = RAMCTRL.INTFLAGS;", "        _PROTECTED_WRITE(RAMCTRL.INTFLAGS, f);",
+                   "    }",
+                   "    /* the other sources: their INTFLAGS (CPU, NVMCTRL.INTFLAGSB, SLPCTRL, "
+                   "CLKCTRL) */"] + _ub("errctrl") + \
+                ["    ERRCTRL.ESF = esf;", "}", ""]
+        cc += _ub("functions", "") + [""]
+        return hdr, "\n".join(cc)
+
     # ── EEPROM, signature row, user row ──
     def nvm(self):
-        eb = family(self.c) == "EB"
+        eb = family(self.c) in ("EA", "EB", "LA")     # EEPROM through the page buffer
+        none = "NVMCTRL_CMD_NOCMD_gc" if family(self.c) == "SD" else "NVMCTRL_CMD_NONE_gc"
         h = ["void nvm_init(void);   /* nothing to set up; for the user code */", "",
              "#define NVM_EEPROM_SIZE EEPROM_SIZE", "#define NVM_USERROW_SIZE USER_SIGNATURES_SIZE",
              "", "/* EEPROM: addresses 0 .. NVM_EEPROM_SIZE - 1 */",
@@ -3212,7 +3460,7 @@ class _Gen:
         hdr = _header("nvm.h", "EEPROM, serial number, user row", h,
                       includes=("<stdint.h>", "<avr/io.h>"))
         wait = ["    while (NVMCTRL.STATUS & NVMCTRL_EEBUSY_bm)", "        ;"]
-        if eb:                                  # AVR EB: page buffer, then erase + write
+        if eb:                                  # AVR EA / EB / LA: page buffer, then erase + write
             nocmd = "NVMCTRL_CMD_NOCMD_gc"
             wr = wait + ["    _PROTECTED_WRITE_SPM(NVMCTRL.CTRLA, NVMCTRL_CMD_EEPBCLR_gc);"] + \
                 wait + [f"    _PROTECTED_WRITE_SPM(NVMCTRL.CTRLA, {nocmd});",
@@ -3220,10 +3468,10 @@ class _Gen:
                         "page buffer */",
                         "    _PROTECTED_WRITE_SPM(NVMCTRL.CTRLA, NVMCTRL_CMD_EEPERW_gc);"] + \
                 wait + [f"    _PROTECTED_WRITE_SPM(NVMCTRL.CTRLA, {nocmd});"]
-        else:                                   # AVR DA / DB / DD / DU: byte erase + write
+        else:                                   # AVR DA / DB / DD / DU / SD: byte erase + write
             wr = wait + ["    _PROTECTED_WRITE_SPM(NVMCTRL.CTRLA, NVMCTRL_CMD_EEERWR_gc);",
                          "    *(volatile uint8_t *)(MAPPED_EEPROM_START + addr) = value;"] + \
-                wait + ["    _PROTECTED_WRITE_SPM(NVMCTRL.CTRLA, NVMCTRL_CMD_NONE_gc);"]
+                wait + [f"    _PROTECTED_WRITE_SPM(NVMCTRL.CTRLA, {none});"]
         cc = _head("nvm.c", "EEPROM (NVMCTRL), serial number (SIGROW), user row") + \
             ["#include <avr/io.h>", "#include <avr/xmega.h>", '#include "nvm.h"', ""] + \
             _ub("includes", "") + ["", "void nvm_init(void)", "{"] + _ub("init") + ["}", "",
@@ -3255,7 +3503,7 @@ class _Gen:
             A = a.upper()
             h += [f"/* {A}: 1 when the positive input is above the negative one */",
                   f"static inline uint8_t {a}_state(void) {{ return ({A}.STATUS & "
-                  "AC_CMPSTATE_bm) != 0; }"]
+                  f"{feat(c, 'ac_state')}) != 0; }}"]
             if ac_window_on(c, a):
                 h += [f"/* the window {A} (lower limit) .. {ac_window_partner(c, a).upper()} "
                       "(upper limit): 0 above, 1 inside, 2 below */",
@@ -3273,29 +3521,38 @@ class _Gen:
             k = c[a]
             A = a.upper()
             outs = pins_of(c, a)
-            mux = (["AC_INVERT_bm"] if k["invert"] else []) + \
-                [f"AC_MUXPOS_{k['pos']}_gc", f"AC_MUXNEG_{k['neg']}_gc"]
+            ac2 = feat(c, "ac2")                # AVR LA: REFSCALE, INVERT / OUTEN in CTRLB
+            neg = "REFSCALE" if ac2 and k["neg"] == "DACREF" else k["neg"]
+            mux = (["AC_INVERT_bm"] if k["invert"] and not ac2 else []) + \
+                [f"AC_MUXPOS_{k['pos']}_gc", f"AC_MUXNEG_{neg}_gc"]
             cc += [f"    /* {A}: {k['pos']} - {k['neg']} */"]
             if outs:
                 cc += _route_lines(c, A) + _dirset(outs)
             cc.append(f"    {A}.MUXCTRL = {' | '.join(mux)};")
             if k["neg"] == "DACREF":
-                cc.append(f"    {A}.DACREF = {min(255, ac_dacref(c, a))};   /* "
+                cc.append(f"    {A}.{'REFSCALE' if ac2 else 'DACREF'} = "
+                          f"{min(255, ac_dacref(c, a))};   /* "
                           f"{k['dacref_mv']} mV */")
             if ac_window_on(c, a):
                 cc.append(f"    {A}.CTRLB = AC_WINSEL_UPSEL1_gc;   /* window: "
                           f"{ac_window_partner(c, a).upper()} is the upper limit */")
             if ac_window_on(c, a) and k["win_irq"] != "none":
                 cc.append(f"    {A}.INTCTRL = AC_INTMODE_WINDOW_{k['win_irq']}_gc | AC_CMP_bm;")
-                isr += [f"ISR({A}_AC_vect)", "{", f"    {A}.STATUS = AC_CMPIF_bm;"] + \
+                isr += [f"ISR({A}_AC_vect)", "{", f"    {A}.{feat(c, 'ac_flag')};"] + \
                     _ub(f"{a}_window") + ["}", ""]
             elif k["irq"] != "none":
                 cc.append(f"    {A}.INTCTRL = {feat(c, 'ac_int')}{mode[k['irq']]}_gc | "
                           "AC_CMP_bm;")
-                isr += [f"ISR({A}_AC_vect)", "{", f"    {A}.STATUS = AC_CMPIF_bm;"] + \
-                    _ub(a) + ["}", ""]
-            cc.append(f"    {A}.CTRLA = AC_HYSMODE_{k['hyst']}_gc" +
-                      (" | AC_OUTEN_bm" if outs else "") + " | AC_ENABLE_bm;")
+                isr += [f"ISR({A}_{'INT' if ac2 else 'AC'}_vect)", "{",
+                        f"    {A}.{feat(c, 'ac_flag')};"] + _ub(a) + ["}", ""]
+            if ac2:
+                b2 = (["AC_INVERT_bm"] if k["invert"] else []) + (["AC_OUTEN_bm"] if outs else [])
+                if b2:
+                    cc.append(f"    {A}.CTRLB = {' | '.join(b2)};")
+                cc.append(f"    {A}.CTRLA = AC_HYSMODE_{k['hyst']}_gc | AC_ENABLE_bm;")
+            else:
+                cc.append(f"    {A}.CTRLA = AC_HYSMODE_{k['hyst']}_gc" +
+                          (" | AC_OUTEN_bm" if outs else "") + " | AC_ENABLE_bm;")
         cc += _ub("init") + ["}", ""] + isr + _ub("functions", "") + [""]
         return hdr, "\n".join(cc)
 
@@ -3373,7 +3630,7 @@ class _Gen:
             n = int(x[3])
             outs = [p for p in pins_of(c, x) if c["pins"][p]["func"] == f"{x}_out"]
             a = [f"CCL_CLKSRC_{k['clock']}_gc", f"CCL_FILTSEL_{k['filter']}_gc"] + \
-                (["CCL_EDGEDET_EN_gc"] if k["edge"] else []) + \
+                ([feat(c, "ccl_edge")] if k["edge"] else []) + \
                 (["CCL_OUTEN_bm"] if outs else []) + ["CCL_ENABLE_bm"]
             cc.append(f"    CCL.LUT{n}CTRLA = {' | '.join(a)};")
         cc += ["    CCL.CTRLA = CCL_ENABLE_bm;"] + _ub("init") + ["}", ""]
@@ -3381,7 +3638,7 @@ class _Gen:
             cc += ["ISR(CCL_CCL_vect)", "{", "    uint8_t flags = CCL.INTFLAGS;",
                    "    CCL.INTFLAGS = flags;"]
             for n in sorted(ints):
-                cc += [f"    if (flags & CCL_INT_{n}_bm) {{"] + _ub(f"lut{n}", "        ") + \
+                cc += [f"    if (flags & CCL_INT{n}_bm) {{"] + _ub(f"lut{n}", "        ") + \
                     ["    }"]
             cc += ["}", ""]
         cc += _ub("functions", "") + [""]

@@ -26,7 +26,8 @@ PAGES = ((("pin", "Pin", None), ("system", "System", "#a0a0a0")) +
          tuple((i, i.upper(), "analog") for i in dx.OPS) +
          tuple((i, i.upper(), "logic") for i in dx.LUTS) +
          (("evsys", "Events", "event"), ("rtc", "RTC", "clock"), ("usb", "USB", "usb"),
-          ("nvm", "EEPROM", "#a0a0a0"), ("code", "Code preview", None)))
+          ("nvm", "EEPROM", "#a0a0a0"), ("safety", "Safety", "#a0a0a0"),
+          ("code", "Code preview", None)))
 
 
 def func_color(fid):
@@ -60,6 +61,8 @@ class DxCodeGenWindow(CodeGenWindow):
     def page_shown(cfg, key):
         if key in dx.ALL_INSTANCES_LOWER or key in ("dac", "usb"):
             return dx.has(cfg, key)
+        if key == "safety":
+            return bool(dx.feat(cfg, "safety"))
         return True
 
     def __init__(self, main, settings):
@@ -1048,6 +1051,10 @@ class DxCodeGenWindow(CodeGenWindow):
         p.spin(lambda c: "Sample duration (SAMPDUR)" if dx.adc_new(c) else
                "Sample length (SAMPLEN)", d, "samplen", 0, 255, " ADC clocks")
         p.check("Temperature sensor (ADC_CH_TEMP)", d, "temp")
+        p.check("ADC1 too: adc1_read(ADC1_CH_x), same settings", d, "adc1",
+                vis=lambda c: bool(dx.feat(c, "adc1_ain")),
+                tip="The AVR SD's second ADC, e.g. to check ADC0 at the same input. It reaches "
+                    "fewer pins (AIN4..7, AIN24..27)")
         def put_start(c, v):
             c["adc"]["start"] = v
             chs = [n for n, *_ in dx.adc_channels(c)]
@@ -1136,7 +1143,7 @@ def _page_nvm(self):
            "for the start of it; EEPROM lasts about 100 000 writes per byte. The user row "
            "is read only here (the programmer writes it). " +
            ("The AVR EB writes through the EEPROM page buffer (cleared, one byte loaded, "
-            "then erase + write)." if dx.family(c) == "EB" else ""))
+            "then erase + write)." if dx.family(c) in ("EA", "EB", "LA") else ""))
     return p
 
 
@@ -1174,6 +1181,60 @@ def _page_usb(self):
     return p
 
 
+def _page_safety(self):
+    p = Page(self, "Safety (AVR SD)", "safety.c / safety.h: the error controller (ERRCTRL) "
+             "with the severity of each error channel, the synchronous watchdog (SWDT), the "
+             "heartbeat output. safety_init() runs first in system_init(): after a reset the "
+             "error controller turns an unhandled error into a reset after 1020 clocks.")
+    d = lambda c: c["safety"]                           # noqa: E731
+    p.check("Set up the error controller", d, "on")
+    on = lambda c: c["safety"]["on"]                    # noqa: E731
+    p.combo("Noncritical errors raise", d, "inttype",
+            [("int", "Interrupt ERRCTRL_INT"), ("nmi", "Non-maskable interrupt (NMI)")], en=on)
+    p.spin("Time-out (ALARM -> FAULT)", d, "timeout", 0, 255, " x 4 clocks", en=on)
+    p.info(lambda c: "" if not on(c) else
+           f"{int(c['safety']['timeout']) * 4} clocks = "
+           f"{int(c['safety']['timeout']) * 4 / self.f_cpu * 1e6:.4g} us to clear a noncritical "
+           "error (its source, then ERRCTRL.ESF) in the interrupt; else FAULT: a reset with all "
+           "I/O pins floating. The interrupt clears SWDT and RAM ECC errors; the others in the "
+           "user code errctrl.")
+    p.section("Error channels")
+    for k, (nm, txt, crit) in enumerate(dx.ERR_CHANNELS):
+        p.combo(f"{k} {nm}" + (" *" if crit else ""), lambda c: c["safety"]["levels"],
+                k, list(dx.ERR_LEVELS), en=on, tip=txt)
+        p.check(f"{nm}: float the I/O pins", lambda c: c["safety"]["float"], k, en=on,
+                tip=f"{txt}: all I/O pins float (tri-state) at this error")
+    p.info(lambda c: "* critical recommended. 0 VREGFAIL: regulator voltage, 1 BUSERR: bus "
+           "error, 2 RAM2 / 3 FLASH2: ECC multi-bit, 4 OPC: illegal opcode, 5 SPLIM: stack "
+           "limit, 6 RAM1 / 7 FLASH1: ECC single-bit (corrected), 8 VREGWARN, 9-12 clock "
+           "failure / frequency, 13 SWDT, 14 EEPROM ECC, 15-16 event inputs. "
+           "Critical: the chip resets (FAULT), the cause "
+           "stays in safety_reset_cause(). A heartbeat pin is set on the Pin page "
+           "('Heartbeat output').")
+    p.section("Synchronous watchdog (SWDT)")
+    p.check("Use the SWDT (only a reset stops it)", d, "swdt")
+    sw = lambda c: c["safety"]["swdt"]                  # noqa: E731
+    p.combo("Counts", d, "swdt_mode", list(dx.SWDT_MODES), en=sw)
+    p.spin("Reset value", d, "swdt_reset", 1, dx.SWDT_MAX, en=sw, group=True)
+    p.spin("Window (CLEAR when the counter is below)", d, "swdt_window", 0, dx.SWDT_WINDOW_MAX,
+           en=sw, group=True)
+    p.check("Lock the SWDT settings (LOCK)", d, "swdt_lock", en=sw)
+    def swinfo(c):
+        sf = c["safety"]
+        if not sf["swdt"]:
+            return ""
+        if sf["swdt_mode"] == "instruction":
+            return ("Counts executed instructions (not in sleep). swdt_preclear(), then "
+                    "swdt_clear() when the counter is below the window.")
+        return (f"At {dx.fmt_hz(self.f_cpu)}: {sf['swdt_reset'] / self.f_cpu * 1e3:.4g} ms, the "
+                f"last {min(sf['swdt_window'], sf['swdt_reset']) / self.f_cpu * 1e3:.4g} ms are "
+                "the window. swdt_preclear() first, then swdt_clear() in the window; a wrong "
+                "order, an early CLEAR or 0 is an SWDT error (channel 13).")
+    p.info(swinfo)
+    return p
+
+
+DxCodeGenWindow._page_safety = _page_safety
 DxCodeGenWindow._page_usb = _page_usb
 DxCodeGenWindow._page_nvm = _page_nvm
 

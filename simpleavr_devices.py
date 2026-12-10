@@ -23,6 +23,7 @@ import os
 import re
 import urllib.request
 import xml.etree.ElementTree as ET
+import shutil
 import zipfile
 
 STUDIO_PACK_DIRS = [r"C:\Program Files (x86)\Atmel\Studio\7.0\packs",
@@ -32,7 +33,8 @@ STUDIO_PACK_DIRS = [r"C:\Program Files (x86)\Atmel\Studio\7.0\packs",
 XC8_GLOB = [r"C:\Program Files (x86)\Microchip\xc8\v*\dfp", r"C:\Program Files\Microchip\xc8\v*\dfp"]
 
 PACK_SERVER = "https://packs.download.microchip.com/"
-AVR_PACKS = ["ATmega_DFP", "ATtiny_DFP", "AVR-Dx_DFP", "AVR-Ex_DFP", "ATautomotive_DFP",
+AVR_PACKS = ["ATmega_DFP", "ATtiny_DFP", "AVR-Dx_DFP", "AVR-Ex_DFP", "AVR-Lx_DFP",
+             "AVR-Sx_DFP", "ATautomotive_DFP",
              "XMEGAA_DFP", "XMEGAB_DFP", "XMEGAC_DFP", "XMEGAD_DFP", "XMEGAE_DFP"]
 
 # atprogram tool names (-t) and the interfaces they speak
@@ -412,7 +414,9 @@ class Device:
         if self.is_arm:
             return ""
         p = os.path.join(self.pack.path, "gcc", "dev", self.mmcu)
-        return p if os.path.isdir(p) else ""
+        if os.path.isdir(p):
+            return p
+        return xc8_gcc_dev(self)        # a pack with XC8's files only (AVR-Sx)
 
     def include_dir(self):
         p = os.path.join(self.base_dir if self.is_arm else self.pack.path, "include")
@@ -543,6 +547,108 @@ class DeviceDB:
             dev = None
         self._cache[key] = dev
         return dev
+
+
+# ── avr-gcc device files for packs that carry only XC8's ─────────────────────
+_XC8_SPECS = """\
+# made by SimpleAVR from the XC8 files of {pack} (the pack has no gcc/dev)
+
+*avrlibc_startfile:
+	crt{mmcu}.o%s
+
+*avrlibc_devicelib:
+	%{{!nodevicelib:-l{mmcu}}}
+
+*cc1_n_flash:
+	%{{!mn-flash=*:-mn-flash={nflash}}}
+
+*cc1_rmw:
+	%{{mrmw}}
+
+*cc1_errata_skip:
+	%{{!mskip-bug: -mno-skip-bug}}
+
+*cc1_absdata:
+	%{{mabsdata}}
+
+*asm_arch:
+	-mmcu={arch}
+
+*asm_relax:
+	%{{mrelax:--mlink-relax}}
+
+*asm_rmw:
+	%{{mrmw}}
+
+*asm_gccisr:
+	%{{!mno-gas-isr-prologues: -mgcc-isr}}
+
+*asm_errata_skip:
+	%{{!mskip-bug: -mno-skip-bug}}
+
+*link_pmem_wrap:
+	{wrap}
+
+*link_relax:
+	%{{mrelax:--relax}}
+
+*link_arch:
+	%{{mmcu=*:-m%*}}
+
+*link_data_start:
+	%{{!Tdata:-Tdata 0x{data:X}}}
+
+*link_text_start:
+
+
+*self_spec:
+	%<mmcu=* -mmcu={arch} %<mshort-calls %<msp8
+
+*cpp:
+	-D__AVR_{upper}__ -D__AVR_DEVICE_NAME__={mmcu} -D__AVR_DEV_LIB_NAME__={mmcu}
+{rodata}"""
+
+
+def xc8_gcc_dev(dev):
+    """A gcc/dev/<device> folder (specs, crt, device library) made from a pack's XC8 files
+    (xc8/avr/lib/<arch>/), for packs without gcc/dev such as AVR-Sx_DFP. Kept in the pack
+    when it is writable, else in the user's cache. '' when the pack has no XC8 files."""
+    m = dev.mmcu
+    hits = glob.glob(os.path.join(dev.pack.path, "xc8", "avr", "lib", "*", f"crt{m}.o"))
+    if not hits:
+        return ""
+    src = os.path.dirname(hits[0])
+    arch = os.path.basename(src)
+    roots = [os.path.join(dev.pack.path, "gcc", "dev"),
+             os.path.join(os.environ.get("LOCALAPPDATA") or
+                          os.path.join(os.path.expanduser("~"), ".cache"),
+                          "SimpleAVR", "gcc_dev", f"{dev.pack.name}.{dev.pack.version}")]
+    mapped = dev.mapped_flash[0] if dev.mapped_flash else 0
+    text = _XC8_SPECS.format(
+        pack=f"{dev.pack.name} {dev.pack.version}", mmcu=m, upper=dev.name.upper(), arch=arch,
+        nflash=max(1, -(-dev.flash_size // 65536)), data=0x800000 + dev.sram_start,
+        wrap=(f"%{{mpmem-wrap-around: --pmem-wrap-around={dev.flash_size // 1024}k}}"
+              if dev.flash_size in (8192, 16384, 32768, 65536) else ""),
+        rodata=("\n%rename link old_link\n\n*link:\n\t%(old_link)--defsym="
+                f"__RODATA_PM_OFFSET__=0x{mapped:X}\n" if arch == "avrxmega3" and mapped else ""))
+    for root in roots:
+        d = os.path.join(root, m)
+        try:
+            os.makedirs(os.path.join(d, "device-specs"), exist_ok=True)
+            os.makedirs(os.path.join(d, arch), exist_ok=True)
+            spec = os.path.join(d, "device-specs", f"specs-{m}")
+            if not os.path.exists(spec) or open(spec).read() != text:
+                with open(spec, "w", newline="\n") as f:
+                    f.write(text)
+            for name in (f"crt{m}.o", f"lib{m}.a"):
+                a, b = os.path.join(src, name), os.path.join(d, arch, name)
+                if os.path.exists(a) and (not os.path.exists(b) or
+                                          os.path.getsize(a) != os.path.getsize(b)):
+                    shutil.copyfile(a, b)
+            return d
+        except OSError:
+            continue
+    return ""
 
 
 # ── pack download / install ──────────────────────────────────────────────────

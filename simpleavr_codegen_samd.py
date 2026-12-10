@@ -113,6 +113,36 @@ SERCOMS = {
         "i2c": (3, {"sda": ("PA22", 0, "C"), "scl": ("PA23", 1, "C")}, None)},
 }
 
+# every SERCOM pad of the chip (ATSAMD21G18A, from the device pack's ATDF): pin ->
+# [(SERCOM number, pad, mux letter)]
+SERCOM_PADS = {
+    "PA00": [(1, 0, "D")], "PA01": [(1, 1, "D")],
+    "PA04": [(0, 0, "D")], "PA05": [(0, 1, "D")], "PA06": [(0, 2, "D")], "PA07": [(0, 3, "D")],
+    "PA08": [(0, 0, "C"), (2, 0, "D")], "PA09": [(0, 1, "C"), (2, 1, "D")],
+    "PA10": [(0, 2, "C"), (2, 2, "D")], "PA11": [(0, 3, "C"), (2, 3, "D")],
+    "PA12": [(2, 0, "C"), (4, 0, "D")], "PA13": [(2, 1, "C"), (4, 1, "D")],
+    "PA14": [(2, 2, "C"), (4, 2, "D")], "PA15": [(2, 3, "C"), (4, 3, "D")],
+    "PA16": [(1, 0, "C"), (3, 0, "D")], "PA17": [(1, 1, "C"), (3, 1, "D")],
+    "PA18": [(1, 2, "C"), (3, 2, "D")], "PA19": [(1, 3, "C"), (3, 3, "D")],
+    "PA20": [(5, 2, "C"), (3, 2, "D")], "PA21": [(5, 3, "C"), (3, 3, "D")],
+    "PA22": [(3, 0, "C"), (5, 0, "D")], "PA23": [(3, 1, "C"), (5, 1, "D")],
+    "PA24": [(3, 2, "C"), (5, 2, "D")], "PA25": [(3, 3, "C"), (5, 3, "D")],
+    "PA30": [(1, 2, "D")], "PA31": [(1, 3, "D")],
+    "PB02": [(5, 0, "D")], "PB03": [(5, 1, "D")],
+    "PB08": [(4, 0, "D")], "PB09": [(4, 1, "D")], "PB10": [(4, 2, "D")], "PB11": [(4, 3, "D")],
+    "PB22": [(5, 2, "D")], "PB23": [(5, 3, "D")],
+}
+# the pins with the I2C pad drivers (SDA / SCL only there)
+I2C_PINS = {"PA08", "PA09", "PA12", "PA13", "PA16", "PA17", "PA22", "PA23"}
+# the pads a function can be at: UART TX at pad 0 or 2 (TXPO), SPI data out at 0, 2 or 3
+# and SCK at 1 or 3 (DOPO), I2C SDA at pad 0 and SCL at pad 1
+ROLE_PADS = {"uart_tx": (0, 2), "uart_rx": (0, 1, 2, 3), "spi_mosi": (0, 2, 3),
+             "spi_sck": (1, 3), "spi_miso": (0, 1, 2, 3), "sda": (0,), "scl": (1,)}
+DOPO = {(0, 1): 0, (2, 3): 1, (3, 1): 2, (0, 3): 3}       # (data out pad, SCK pad): DOPO
+# what else the boards use a SERCOM for
+SERCOM_TAKEN = {"mkrwifi1010": {2: "the NINA-W102 WiFi module's SPI (PA12..PA15)"},
+                "zero": {5: "the EDBG's serial port (the programming USB port, PB22 / PB23)"}}
+
 # the board seen from the top, USB connector up: (header label, chip pin)
 MKR_LEFT = [("AREF", "PA03"), ("A0", "PA02"), ("A1", "PB02"), ("A2", "PB03"), ("A3", "PA04"),
             ("A4", "PA05"), ("A5", "PA06"), ("A6", "PA07"), ("D0", "PA22"), ("D1", "PA23"),
@@ -174,6 +204,9 @@ BOARDS = {"mkrwifi1010": ("MKR WiFi 1010", MKR_LEFT, MKR_RIGHT, MKR_NAME, MKR_NO
 UNO_FORM = {"zero": ZERO_EDGE}
 # the LED (LED_BUILTIN) of a board
 BOARD_LED = {"mkrwifi1010": "PA20", "zero": "PA17"}
+# the USB product IDs of the boards' sketches (Arduino's vendor ID 0x2341)
+BOARD_USB_PID = {"mkrwifi1010": 0x8054, "zero": 0x804D}
+USB_BUFS = (64, 128, 256, 512)
 POWER_KIND = {"5V": "vcc", "VIN": "vcc", "3V3": "vcc", "GND": "gnd", "RESET": "reset",
               "NC": "unused"}
 POWER_TEXT = {"5V": "5V", "VIN": "VIN", "3V3": "3.3V", "GND": "GND", "RESET": "RESET",
@@ -207,8 +240,8 @@ FUNCS = {
     "ain": ("ADC input", "ADC", "analog", "adc"),
     "dac": ("DAC output (VOUT)", "DAC", "analog", "dac"),
     "aref": ("ADC reference input (VREFA)", "AREF", "aref", "adc"),
-    "uart_rx": ("Serial1 RX", "UART RX", "uart", "uart"),
-    "uart_tx": ("Serial1 TX", "UART TX", "uart", "uart"),
+    "uart_rx": ("UART RX", "UART RX", "uart", "uart"),
+    "uart_tx": ("UART TX", "UART TX", "uart", "uart"),
     "spi_mosi": ("SPI MOSI", "SPI MOSI", "spi", "spi"),
     "spi_sck": ("SPI SCK", "SPI SCK", "spi", "spi"),
     "spi_miso": ("SPI MISO", "SPI MISO", "spi", "spi"),
@@ -255,9 +288,20 @@ def sercom(target, per):
 
 
 def sercom_funcs(target, pin):
-    """[(function, SERCOM number, pad, mux letter)] of a pin on the board."""
-    return [(fid, n, pad, m) for n, fs, _ in SERCOMS[target].values()
-            for fid, (p, pad, m) in fs.items() if p == pin]
+    """[(function, SERCOM number, pad, mux letter)] of a pin: every UART / SPI / I2C role
+    one of its SERCOM pads can have."""
+    out = []
+    for fid, pads in ROLE_PADS.items():
+        if fid in ("sda", "scl") and pin not in I2C_PINS:
+            continue
+        for n, pad, m in SERCOM_PADS.get(pin, ()):
+            if pad in pads:
+                out.append((fid, n, pad, m))
+    return out
+
+
+def _role_order(fid):
+    return list(ROLE_PADS).index(fid)
 
 
 def pin_funcs(target):
@@ -270,7 +314,8 @@ def pin_funcs(target):
             lst.append("extint")
         if ain is not None:
             lst.append("ain")
-        out[pin] = lst + [f for f, _, _, _ in sercom_funcs(target, pin)] + [f for f, _ in fs]
+        out[pin] = lst + list(dict.fromkeys(f for f, _, _, _ in sercom_funcs(target, pin))) + \
+            [f for f, _ in fs]
     return out
 
 
@@ -282,14 +327,15 @@ def pin_functions(target, pin):
     return ["unused", "gpio_in", "gpio_out"] + pin_funcs(target)[pin]
 
 
-def pin_mux(target, pin, fid):
-    """The PMUX letter of a function at a pin."""
+def pin_mux(target, pin, fid, n=None):
+    """The PMUX letter of a function at a pin (a SERCOM function: on SERCOM n, else the
+    first SERCOM that has it there)."""
     if fid == "extint":
         return "A"
     if fid == "ain":
         return "B"
-    for f, _, _, m in sercom_funcs(target, pin):
-        if f == fid:
+    for f, sn, _, m in sercom_funcs(target, pin):
+        if f == fid and n in (None, sn):
             return m
     return dict(PINS[pin][2])[fid]
 
@@ -304,34 +350,50 @@ def pin_alt(target, pin):
     parts = [f"EXTINT{ext}" if ext is not None else "NMI"]
     if ain is not None:
         parts.append(f"AIN{ain}")
-    for f, n, pad, m in sercom_funcs(target, pin):
-        parts.append(f"SERCOM{n} PAD{pad} {FUNCS[f][1]} ({m})")
+    for n, pad, m in SERCOM_PADS.get(pin, ()):
+        parts.append(f"SERCOM{n} PAD{pad} ({m})")
     for f, m in fs:
         parts.append(f"{FUNCS[f][1]} ({m})")
     return ", ".join(parts)
 
 
-def func_text(cfg, fid, short=False):
+def func_text(cfg, fid, short=False, pin=None):
+    """The menu text of a function; a SERCOM function at a pin with its SERCOM pads
+    ('UART TX (SERCOM0 PAD2 / SERCOM2 PAD2)'), or with the SERCOM the settings use."""
     if short or FUNCS[fid][3] not in SERCOM_PERIPHS:
         return FUNCS[fid][1 if short else 0]
-    n, fs, _ = sercom(cfg["target"], FUNCS[fid][3])
-    return f"{FUNCS[fid][0]} (SERCOM{n} PAD{fs[fid][1]})"
+    if pin is None:
+        return FUNCS[fid][0]
+    sp = sercom_plan(cfg).get(FUNCS[fid][3])
+    if sp and sp[1].get(fid, (None,))[0] == pin:
+        return f"{FUNCS[fid][0]} (SERCOM{sp[0]} PAD{sp[1][fid][1]})"
+    pads = [f"SERCOM{n} PAD{pad}" for f, n, pad, _ in sercom_funcs(cfg["target"], pin)
+            if f == fid]
+    return f"{FUNCS[fid][0]} ({' / '.join(pads)})"
 
 
 def sercom_heads(target, per):
-    """'D0 and D1': the board's names of the pins of its UART / SPI / I2C."""
+    """'D0 and D1': the board's names of the default pins of its UART / SPI / I2C."""
     ns = [board_name(target, p, p) for p, _, _ in sercom(target, per)[1].values()]
     return ", ".join(ns[:-1]) + " and " + ns[-1]
 
 
-def sercom_pins_text(target, per):
-    """'RX D0 (PA11), TX D1 (PA10)': the pins of the board's UART / SPI / I2C."""
-    _, fs, _ = sercom(target, per)
+def _pins_text(target, fs):
     out = []
-    for f, (p, _, _) in fs.items():
+    for f, p in sorted(fs.items(), key=lambda x: _role_order(x[0])):
         role, name = FUNCS[f][1].split()[-1], board_name(target, p, p)
         out.append(f"{role} ({p})" if name == role else f"{role} {name} ({p})")
     return ", ".join(out)
+
+
+def sercom_pins_text(target, per):
+    """'RX D0 (PA11), TX D1 (PA10)': the default pins of the board's UART / SPI / I2C."""
+    return _pins_text(target, {f: p for f, (p, _, _) in sercom(target, per)[1].items()})
+
+
+def pins_text(cfg, per):
+    """The pins the settings give a UART / SPI / I2C, as sercom_pins_text()."""
+    return _pins_text(cfg["target"], funcs_of(cfg, per))
 
 
 def default_name(target, pin):
@@ -408,11 +470,15 @@ def default_config(target="mkrwifi1010"):
         "system": {"clock": "dfll", "f_cpu": 48_000_000, "systick": True, "wdt": "off",
                    "wdt_period": 9, "main": True},
         "uart": {"on": False, "baud": 115200, "bits": 8, "parity": "none", "stop": 1,
-                 "rx_irq": True, "rx_buf": 64, "stdio": True, "rx_pull": True},
-        "spi": {"on": False, "mode": 0, "order": "msb", "freq": 4_000_000},
-        "i2c": {"on": False, "freq": 100_000, "timeout": True},
+                 "rx_irq": True, "rx_buf": 64, "stdio": True, "rx_pull": True,
+                 "sercom": None},
+        "spi": {"on": False, "mode": 0, "order": "msb", "freq": 4_000_000, "sercom": None},
+        "i2c": {"on": False, "freq": 100_000, "timeout": True, "sercom": None},
         "adc": {"ref": "vdd2", "res": 12, "samplen": 3, "aref_mv": 3300, "temp": False},
         "dac": {"ref": "avcc"},
+        "usb": {"on": False, "vid": 0x2341, "pid": BOARD_USB_PID.get(target, 0x8054),
+                "manufacturer": "Arduino LLC", "product": f"Arduino {BOARDS[target][0]}",
+                "serial": True, "stdio": True, "rx_buf": 128, "touch": True},
     }
     for t in TIMERS:
         cfg[t] = _timer_defaults(t)
@@ -473,7 +539,12 @@ def retarget(cfg, target):
             continue
         if f in ("gpio_in", "gpio_out") or f in funcs[p]:
             new["pins"][p] = dict(pc)
+    old_usb = default_config(cfg["target"])["usb"]
+    for k in ("pid", "product"):                # the board's own when not changed
+        if cfg["usb"][k] == old_usb[k]:
+            new["usb"][k] = default_config(target)["usb"][k]
     for per in SERCOM_PERIPHS:
+        new[per] = dict(cfg[per], sercom=None)
         if used(cfg, per):
             switch(new, per, True)
     return new
@@ -492,7 +563,7 @@ def set_clock(cfg, clock):
 
 
 # ── who uses what ────────────────────────────────────────────────────────────
-MODULES = ("gpio", "uart", "spi", "i2c", "timer", "adc", "dac")
+MODULES = ("gpio", "uart", "spi", "i2c", "timer", "adc", "dac", "usb")
 
 
 def func_pins(cfg, fid):
@@ -504,6 +575,9 @@ def func_pin(cfg, fid):
     ps = func_pins(cfg, fid)
     if ps:
         return ps[0]
+    per = FUNCS[fid][3]
+    if per in SERCOM_PERIPHS:                   # the board's pin of it
+        return sercom(cfg["target"], per)[1][fid][0]
     pf = pin_funcs(cfg["target"])
     for p in io_pins(cfg["target"]):
         if fid in pf[p]:
@@ -515,6 +589,88 @@ def funcs_of(cfg, per):
     """{fid: pin} of the assigned pins of a peripheral."""
     return {cfg["pins"][p]["func"]: p for p in io_pins(cfg["target"])
             if FUNCS[cfg["pins"][p]["func"]][3] == per}
+
+
+def _pad_options(per, m):
+    """The pad settings of a SERCOM for {fid: (pin, pad, mux)}: (RXPO, TXPO) of a UART,
+    (DOPO, DIPO) of a SPI, () of an I2C; None when the pads do not go together."""
+    pad = {f: v[1] for f, v in m.items()}
+    if per == "uart":
+        if "uart_tx" in pad:
+            txpo = 0 if pad["uart_tx"] == 0 else 1
+        else:
+            txpo = 1 if pad.get("uart_rx") == 0 else 0
+        tx_pad = 0 if txpo == 0 else 2
+        rxpo = pad.get("uart_rx", 3 if tx_pad != 3 else 1)
+        return None if rxpo == tx_pad and "uart_rx" in pad else (rxpo, txpo)
+    if per == "spi":
+        for (do, sck), dopo in DOPO.items():
+            if pad.get("spi_mosi", do) != do or pad.get("spi_sck", sck) != sck:
+                continue
+            if pad.get("spi_miso") in (do, sck):
+                continue
+            dipo = pad.get("spi_miso", next(x for x in (3, 2, 1, 0) if x not in (do, sck)))
+            return dopo, dipo
+        return None
+    return () if per == "i2c" else None
+
+
+def sercom_choices(cfg, per, taken=()):
+    """[(SERCOM number, {fid: (pin, pad, mux)}, pad settings)] of the SERCOMs that have
+    all the assigned pins of a UART / SPI / I2C at pads that go together."""
+    fs = funcs_of(cfg, per)
+    if not fs:
+        return []
+    out = []
+    for n in range(6):
+        if n in taken:
+            continue
+        m = {}
+        for fid, pin in fs.items():
+            o = [(pad, mx) for f, sn, pad, mx in sercom_funcs(cfg["target"], pin)
+                 if f == fid and sn == n]
+            if not o:
+                break
+            m[fid] = (pin,) + o[0]
+        else:
+            pads = [v[1] for v in m.values()]
+            po = _pad_options(per, m) if len(set(pads)) == len(pads) else None
+            if po is not None:
+                out.append((n, m, po))
+    return out
+
+
+def sercom_plan(cfg):
+    """{peripheral: (SERCOM number, {fid: (pin, pad, mux)}, pad settings)} of the used
+    UART / SPI / I2C: each on its own SERCOM, the one the settings ask for when it fits,
+    else the board's, else the lowest. A peripheral that fits none is left out."""
+    pers = [p for p in SERCOM_PERIPHS if used(cfg, p)]
+    tg = cfg["target"]
+
+    def ordered(per, taken):
+        want = cfg[per].get("sercom")
+        board = SERCOMS.get(tg, {}).get(per, (None,))[0]
+        return sorted(sercom_choices(cfg, per, taken),
+                      key=lambda ch: (ch[0] != want, ch[0] in SERCOM_TAKEN.get(tg, {}),
+                                      ch[0] != board, ch[0]))
+
+    def search(i, taken):
+        if i == len(pers):
+            return {}
+        for ch in ordered(pers[i], taken):
+            rest = search(i + 1, taken | {ch[0]})
+            if rest is not None:
+                return {pers[i]: ch, **rest}
+        return None
+    sp = search(0, frozenset())
+    if sp is None:                            # not all fit: the ones that do
+        sp, taken = {}, set()
+        for per in pers:
+            ch = ordered(per, taken)
+            if ch:
+                sp[per] = ch[0]
+                taken.add(ch[0][0])
+    return sp
 
 
 def pins_of(cfg, per):
@@ -536,6 +692,8 @@ def used(cfg, per):
         return bool(pins_of(cfg, "eic"))
     if per == "gpio":
         return True
+    if per == "usb":
+        return bool(cfg["usb"]["on"])
     return False
 
 
@@ -546,6 +704,11 @@ def assign(cfg, pin, fid):
         return set()
     changed = {pin} if pc["func"] != fid else set()
     pc["func"] = fid
+    if FUNCS[fid][3] in SERCOM_PERIPHS:         # a UART / SPI / I2C function is at one pin
+        for p in func_pins(cfg, fid):
+            if p != pin:
+                cfg["pins"][p]["func"] = "unused"
+                changed.add(p)
     return changed
 
 
@@ -703,9 +866,9 @@ def check(cfg, f_cpu=None):
     pins = cfg["pins"]
     names = {}
     tg = cfg["target"]
-    def pn(f):                                  # 'PA22, SDA': the pin of a SERCOM function
+    def pn(f):                                  # 'PA22, SDA': the board's pin of a function
         p = sercom(tg, FUNCS[f][3])[1][f][0]
-        return f"{p}, {board_name(tg, p, p)}"
+        return f"for example {p}, {board_name(tg, p, p)}"
     for p in io_pins(tg):
         pc = pins[p]
         if pc["func"] == "unused":
@@ -725,6 +888,36 @@ def check(cfg, f_cpu=None):
         if len(ps) > 1:
             out.append(("error", f"{', '.join(ps)} share EXTINT{n}: only one of them can have "
                                  "the interrupt."))
+    # UART / SPI / I2C: a SERCOM each
+    sp = sercom_plan(cfg)
+    for per in SERCOM_PERIPHS:
+        if not used(cfg, per):
+            continue
+        P = {"uart": "UART", "spi": "SPI", "i2c": "I2C"}[per]
+        if per not in sp:
+            fit = sercom_choices(cfg, per)
+            if fit:
+                others = ", ".join(f"{q.upper()}: SERCOM{sp[q][0]}" for q in sp)
+                out.append(("error", f"{P}: SERCOM{'/'.join(str(f[0]) for f in fit)} would "
+                                     f"fit its pins, but is taken ({others})."))
+            else:
+                out.append(("error", f"{P}: no SERCOM has all of {pins_text(cfg, per)} at "
+                                     "pads that go together. " + {
+                                         "uart": "TX must be at pad 0 or 2, RX at another "
+                                                 "pad of the same SERCOM.",
+                                         "spi": "MOSI / SCK must be at pads 0 / 1, 2 / 3, "
+                                                "3 / 1 or 0 / 3, MISO at another pad of the "
+                                                "same SERCOM.",
+                                         "i2c": "SDA must be at pad 0 and SCL at pad 1 of "
+                                                "the same SERCOM."}[per]))
+            continue
+        n = sp[per][0]
+        want = cfg[per].get("sercom")
+        if want is not None and want != n:
+            out.append(("warning", f"{P}: SERCOM{want} does not fit, SERCOM{n} is used."))
+        if n in SERCOM_TAKEN.get(tg, {}):
+            out.append(("warning", f"{P}: on this board SERCOM{n} is also "
+                                   f"{SERCOM_TAKEN[tg][n]}."))
     # UART
     if used(cfg, "uart"):
         r = uart_baud(f, cfg["uart"]["baud"])
@@ -780,6 +973,27 @@ def check(cfg, f_cpu=None):
     if used(cfg, "dac") and cfg["dac"]["ref"] == "vrefp" and not func_pins(cfg, "aref"):
         out.append(("error", "DAC: the reference AREF needs the AREF pin set to "
                              "'ADC reference input'."))
+    if used(cfg, "usb"):
+        u = cfg["usb"]
+        if cfg["system"]["clock"] != "dfll":
+            out.append(("error", "USB: needs the 48 MHz clock (DFLL48M locked to the "
+                                 "crystal) on the System page."))
+        if u["stdio"] and cfg["uart"]["stdio"] and used(cfg, "uart") and \
+                "uart_tx" in funcs_of(cfg, "uart"):
+            out.append(("error", "printf() goes through the UART and the USB: turn it off on "
+                                 "one of the two pages."))
+        for k in ("manufacturer", "product"):
+            t = u[k]
+            if not t or len(t) > 40 or any(ord(ch) < 32 or ord(ch) > 126 or ch in '"\\'
+                                           for ch in t):
+                out.append(("error", f"USB: the {k} name is 1 .. 40 plain ASCII characters "
+                                     "without quotes or backslashes."))
+        if not (0 <= u["vid"] <= 0xFFFF and 0 <= u["pid"] <= 0xFFFF):
+            out.append(("error", "USB: vendor and product ID are 16 bit."))
+        if not u["touch"]:
+            out.append(("warning", "USB: without the 1200 baud reset the board must be put "
+                                   "into its bootloader by a double press on RESET to be "
+                                   "programmed over USB."))
     if cfg["uart"]["stdio"] and used(cfg, "uart") and f < 8_000_000:
         out.append(("warning", "printf() at 1 MHz is slow."))
     if cfg["system"]["clock"] != "dfll" and used(cfg, "uart") and cfg["uart"]["baud"] > 115200:
@@ -793,9 +1007,10 @@ def _mux_lines(cfg, items, ind="    "):
     """PINCFG / PMUX for [(pin, fid, extra PINCFG bits)] (the peripheral functions)."""
     out = []
     pmux = {}
-    for pin, fid, extra in items:
+    for it in items:
+        pin, fid, extra = it[:3]
         g, b = port_bit(pin)
-        m = pin_mux(cfg["target"], pin, fid)
+        m = it[3] if len(it) > 3 else pin_mux(cfg["target"], pin, fid)
         bits = ["PORT_PINCFG_PMUXEN"] + list(extra)
         out.append(f"{ind}PORT->Group[{g}].PINCFG[{b}].reg = {' | '.join(bits)};"
                    f"   /* {pin} {board_name(cfg['target'], pin)}: "
@@ -825,17 +1040,68 @@ def _clock_lines(gclk_id, apb=None, ind="    "):
 INCLUDES = ('"sam.h"',)
 
 
+def _newlib_lines(putc, getc, rx):
+    """_write() / _read() through putc / getc and the rest of what newlib's printf()
+    needs (weak: a syscalls.c of your own wins)."""
+    cc = ["/* newlib: printf() / puts() write through _write(), scanf() reads through "
+          "_read() */",
+          "int _write(int fd, const char *buf, int len)", "{", "    (void)fd;",
+          "    for (int i = 0; i < len; i++) {", "        if (buf[i] == '\\n')",
+          f"            {putc}('\\r');", f"        {putc}(buf[i]);", "    }",
+          "    return len;", "}", ""]
+    if rx:
+        cc += ["int _read(int fd, char *buf, int len)", "{", "    (void)fd;",
+               "    if (len <= 0)", "        return 0;",
+               f"    buf[0] = (char){getc}();", "    return 1;", "}", ""]
+    else:
+        cc += ["int _read(int fd, char *buf, int len)", "{", "    (void)fd;",
+               "    (void)buf;", "    (void)len;", "    return 0;", "}", ""]
+    cc += ["/* the rest of what newlib needs (weak: a syscalls.c of your own wins) */",
+           "__attribute__((weak)) int _close(int fd) { (void)fd; return -1; }",
+           "__attribute__((weak)) int _fstat(int fd, struct stat *st)",
+           "{", "    (void)fd;", "    st->st_mode = S_IFCHR;", "    return 0;", "}",
+           "__attribute__((weak)) int _isatty(int fd) { (void)fd; return 1; }",
+           "__attribute__((weak)) int _getpid(void) { return 1; }",
+           "__attribute__((weak)) int _kill(int pid, int sig)",
+           "{", "    (void)pid;", "    (void)sig;", "    return -1;", "}",
+           "__attribute__((weak)) void _exit(int status)",
+           "{", "    (void)status;", "    for (;;)", "        ;", "}",
+           "__attribute__((weak)) int _lseek(int fd, int off, int dir)",
+           "{", "    (void)fd;", "    (void)off;", "    (void)dir;", "    return 0;",
+           "}",
+           "__attribute__((weak)) void *_sbrk(int incr)", "{",
+           "    extern char _end;               /* behind .bss and the stack "
+           "(linker script) */",
+           "    static char *heap = &_end;",
+           "    char *prev = heap;",
+           "    char *limit = (char *)(HMCRAMC0_ADDR + HMCRAMC0_SIZE);",
+           "    char *sp;",
+           "    __asm volatile (\"mov %0, sp\" : \"=r\" (sp));",
+           "    if (sp > heap && sp < limit)    /* a stack above the heap */",
+           "        limit = sp;",
+           "    if (heap + incr > limit)",
+           "        return (void *)-1;",
+           "    heap += incr;", "    return prev;", "}", ""]
+    return cc
+
+
 class _Gen:
     def __init__(self, cfg, f_cpu=None):
         self.c = cfg
         self.tg = cfg["target"]
         self.f = CLOCK_HZ[cfg["system"]["clock"]]
         self.io = io_pins(self.tg)
+        self.sp = sercom_plan(cfg)
 
     def _sercom(self, per, *texts):
         """The texts with SERCOM@ as the board's SERCOM of the peripheral."""
-        n = sercom(self.tg, per)[0]
+        n = self.sp[per][0]
         return tuple(t.replace("SERCOM@", f"SERCOM{n}") for t in texts)
+
+    def mux(self, per, items):
+        """_mux_lines() with the pins' mux letters of the peripheral's SERCOM."""
+        m = self.sp[per][1]
+        return _mux_lines(self.c, [(p, f, x, m[f][2]) for p, f, x in items])
 
     def where(self, p):
         return f"{p} ({board_name(self.tg, p)})" if is_board(self.tg) else p
@@ -1108,9 +1374,9 @@ class _Gen:
             h += ["/* the next byte (waits for it) */", "uint8_t uart_getc(void);",
                   "/* the number of bytes that wait */", "uint16_t uart_available(void);",
                   "/* the next byte or -1 when none waits */", "int16_t uart_read(void);"]
-        hdr = _header("uart.h", f"UART on SERCOM@ (Serial1: "
-                                f"{sercom_pins_text(self.tg, 'uart')}), {u['baud']} baud", h)
-        cc = _head("uart.c", "UART on SERCOM@ (Serial1)") + \
+        hdr = _header("uart.h", f"UART on SERCOM@ ({pins_text(c, 'uart')}), "
+                                f"{u['baud']} baud", h)
+        cc = _head("uart.c", "UART on SERCOM@") + \
             ["#include " + INCLUDES[0]] + (["#include <stdio.h>", "#include <sys/stat.h>"]
                                            if stdio else []) + \
             ['#include "uart.h"', ""] + _ub("includes", "") + [""]
@@ -1134,8 +1400,8 @@ class _Gen:
                                                "error flags */",
                                                "    }", "}", ""]
         ctrla = ["SERCOM_USART_CTRLA_MODE_USART_INT_CLK", "SERCOM_USART_CTRLA_DORD",
-                 "SERCOM_USART_CTRLA_RXPO({})".format(sercom(self.tg, "uart")[2][0]),
-                 "SERCOM_USART_CTRLA_TXPO({})".format(sercom(self.tg, "uart")[2][1])]
+                 "SERCOM_USART_CTRLA_RXPO({})".format(self.sp["uart"][2][0]),
+                 "SERCOM_USART_CTRLA_TXPO({})".format(self.sp["uart"][2][1])]
         if u["parity"] != "none":
             ctrla.append("SERCOM_USART_CTRLA_FORM(1)")
         ctrlb = [f"SERCOM_USART_CTRLB_CHSIZE({0 if u['bits'] == 8 else u['bits']})"]
@@ -1159,7 +1425,7 @@ class _Gen:
             g, _ = port_bit(fs["uart_rx"])
             cc.append(f"    PORT->Group[{g}].OUTSET.reg = 1UL << {port_bit(fs['uart_rx'])[1]};"
                       "   /* RX: pull-up while nothing drives it */")
-        cc += _mux_lines(c, items)
+        cc += self.mux("uart", items)
         cc += ["    SERCOM@->USART.CTRLA.reg = SERCOM_USART_CTRLA_SWRST;",
                "    while (SERCOM@->USART.SYNCBUSY.bit.SWRST)", "        ;",
                "    SERCOM@->USART.CTRLA.reg = " + " |\n                               ".join(
@@ -1204,45 +1470,7 @@ class _Gen:
                    "    while (!(SERCOM@->USART.INTFLAG.reg & SERCOM_USART_INTFLAG_RXC))",
                    "        ;", "    return (uint8_t)SERCOM@->USART.DATA.reg;", "}", ""]
         if stdio:
-            cc += ["/* newlib: printf() / puts() write through _write(), scanf() reads through "
-                   "_read() */",
-                   "int _write(int fd, const char *buf, int len)", "{", "    (void)fd;",
-                   "    for (int i = 0; i < len; i++) {", "        if (buf[i] == '\\n')",
-                   "            uart_putc('\\r');", "        uart_putc(buf[i]);", "    }",
-                   "    return len;", "}", ""]
-            if rx:
-                cc += ["int _read(int fd, char *buf, int len)", "{", "    (void)fd;",
-                       "    if (len <= 0)", "        return 0;",
-                       "    buf[0] = (char)uart_getc();", "    return 1;", "}", ""]
-            else:
-                cc += ["int _read(int fd, char *buf, int len)", "{", "    (void)fd;",
-                       "    (void)buf;", "    (void)len;", "    return 0;", "}", ""]
-            cc += ["/* the rest of what newlib needs (weak: a syscalls.c of your own wins) */",
-                   "__attribute__((weak)) int _close(int fd) { (void)fd; return -1; }",
-                   "__attribute__((weak)) int _fstat(int fd, struct stat *st)",
-                   "{", "    (void)fd;", "    st->st_mode = S_IFCHR;", "    return 0;", "}",
-                   "__attribute__((weak)) int _isatty(int fd) { (void)fd; return 1; }",
-                   "__attribute__((weak)) int _getpid(void) { return 1; }",
-                   "__attribute__((weak)) int _kill(int pid, int sig)",
-                   "{", "    (void)pid;", "    (void)sig;", "    return -1;", "}",
-                   "__attribute__((weak)) void _exit(int status)",
-                   "{", "    (void)status;", "    for (;;)", "        ;", "}",
-                   "__attribute__((weak)) int _lseek(int fd, int off, int dir)",
-                   "{", "    (void)fd;", "    (void)off;", "    (void)dir;", "    return 0;",
-                   "}",
-                   "__attribute__((weak)) void *_sbrk(int incr)", "{",
-                   "    extern char _end;               /* behind .bss and the stack "
-                   "(linker script) */",
-                   "    static char *heap = &_end;",
-                   "    char *prev = heap;",
-                   "    char *limit = (char *)(HMCRAMC0_ADDR + HMCRAMC0_SIZE);",
-                   "    char *sp;",
-                   "    __asm volatile (\"mov %0, sp\" : \"=r\" (sp));",
-                   "    if (sp > heap && sp < limit)    /* a stack above the heap */",
-                   "        limit = sp;",
-                   "    if (heap + incr > limit)",
-                   "        return (void *)-1;",
-                   "    heap += incr;", "    return prev;", "}", ""]
+            cc += _newlib_lines("uart_putc", "uart_getc", rx)
         cc += _ub("functions", "") + [""]
         return self._sercom("uart", hdr, "\n".join(cc))
 
@@ -1256,9 +1484,9 @@ class _Gen:
              "uint8_t spi_transfer(uint8_t b);",
              "/* len bytes: tx (NULL: 0xFF) out, rx (NULL: dropped) in */",
              "void spi_transfer_buf(const uint8_t *tx, uint8_t *rx, uint16_t len);"]
-        hdr = _header("spi.h", f"SPI master on SERCOM@ ({sercom_pins_text(self.tg, 'spi')}), "
+        hdr = _header("spi.h", f"SPI master on SERCOM@ ({pins_text(c, 'spi')}), "
                                f"mode {s['mode']}", h)
-        dopo, dipo = sercom(self.tg, "spi")[2]
+        dopo, dipo = self.sp["spi"][2]
         ctrla = ["SERCOM_SPI_CTRLA_MODE_SPI_MASTER", f"SERCOM_SPI_CTRLA_DOPO({dopo})",
                  f"SERCOM_SPI_CTRLA_DIPO({dipo})"]
         if s["mode"] in (2, 3):
@@ -1274,7 +1502,7 @@ class _Gen:
             ["#include " + INCLUDES[0], '#include "spi.h"', ""] + _ub("includes", "") + [""]
         cc += ["void spi_init(void)", "{"] + \
             _clock_lines("SERCOM@_CORE", ("APBCMASK", "PM_APBCMASK_SERCOM@")) + \
-            _mux_lines(c, items) + \
+            self.mux("spi", items) + \
             ["    SERCOM@->SPI.CTRLA.reg = SERCOM_SPI_CTRLA_SWRST;",
              "    while (SERCOM@->SPI.SYNCBUSY.bit.SWRST)", "        ;",
              "    SERCOM@->SPI.CTRLA.reg = " + " | ".join(ctrla) + ";",
@@ -1316,7 +1544,7 @@ class _Gen:
              "int i2c_write_read(uint8_t address, const uint8_t *wdata, uint16_t wlen, "
              "uint8_t *rdata, uint16_t rlen);",
              "void i2c_stop(void);"]
-        hdr = _header("i2c.h", f"I2C master on SERCOM@ ({sercom_pins_text(self.tg, 'i2c')}), "
+        hdr = _header("i2c.h", f"I2C master on SERCOM@ ({pins_text(c, 'i2c')}), "
                                f"{fmt_hz(s['freq'])}", h)
         cc = _head("i2c.c", "I2C master on SERCOM@") + \
             ["#include " + INCLUDES[0], '#include "i2c.h"', ""] + _ub("includes", "") + [""]
@@ -1345,7 +1573,7 @@ class _Gen:
         items = [(fs[f], f, []) for f in ("sda", "scl") if f in fs]
         cc += ["void i2c_init(void)", "{"] + \
             _clock_lines("SERCOM@_CORE", ("APBCMASK", "PM_APBCMASK_SERCOM@")) + \
-            _mux_lines(c, items) + \
+            self.mux("i2c", items) + \
             ["    SERCOM@->I2CM.CTRLA.reg = SERCOM_I2CM_CTRLA_SWRST;",
              "    while (SERCOM@->I2CM.SYNCBUSY.bit.SWRST)", "        ;",
              "    SERCOM@->I2CM.CTRLA.reg = SERCOM_I2CM_CTRLA_MODE_I2C_MASTER;",
@@ -1598,6 +1826,479 @@ class _Gen:
             _ub("functions", "") + [""]
         return hdr, "\n".join(cc)
 
+    # ── native USB: CDC ACM serial port ──
+    def usb(self):
+        c = self.c
+        u = c["usb"]
+        stdio = u["stdio"]
+        n = u["rx_buf"]
+        h = ["void usb_init(void);",
+             "/* 1 while a terminal has the port open (DTR set) */",
+             "uint8_t usb_connected(void);",
+             "/* the baud rate the terminal set (only information: USB runs at its own "
+             "speed) */",
+             "uint32_t usb_baud(void);", "",
+             "/* the number of bytes that wait */", "uint16_t usb_available(void);",
+             "/* the next byte or -1 when none waits */", "int16_t usb_read(void);",
+             "/* the next byte (waits for it) */", "uint8_t usb_getc(void);", "",
+             "/* sends at once; drops the data while no terminal has the port open */",
+             "void usb_write(const uint8_t *data, uint16_t len);",
+             "void usb_putc(char c);", "void usb_puts(const char *s);"]
+        hdr = _header("usb.h", "USB serial port (CDC ACM) on the native USB", h)
+        man, prod = u["manufacturer"], u["product"]
+        cc = _head("usb.c", "USB serial port (CDC ACM) on the native USB (PA24 D-, PA25 D+)",
+                   ("Endpoints: 0 control, 1 interrupt IN (notifications), 2 bulk OUT, "
+                    "3 bulk IN.",
+                    "The USB registers are defined here (datasheet offsets), so the file "
+                    "works with",
+                    "the old and the new header style of the SAM D21 device packs.")) + \
+            ["#include " + INCLUDES[0], "#include <stddef.h>", "#include <string.h>"] + \
+            (["#include <stdio.h>", "#include <sys/stat.h>"] if stdio else []) + \
+            ['#include "usb.h"', ""] + _ub("includes", "") + [""]
+        cc += [f"#define USB_VID 0x{u['vid']:04X}", f"#define USB_PID 0x{u['pid']:04X}",
+               f'#define USB_MANUFACTURER "{man}"', f'#define USB_PRODUCT "{prod}"',
+               f"#define USB_RX_SIZE {n}                /* receive buffer (bytes) */",
+               "#define USB_TX_TIMEOUT 400000UL       /* loops a full IN bank may wait "
+               "(about 30 ms) */", "",
+               "/* ── the USB registers ── */",
+               "typedef struct {",
+               "    volatile uint8_t EPCFG;",
+               "    uint8_t reserved0[3];",
+               "    volatile uint8_t EPSTATUSCLR;",
+               "    volatile uint8_t EPSTATUSSET;",
+               "    volatile const uint8_t EPSTATUS;",
+               "    volatile uint8_t EPINTFLAG;",
+               "    volatile uint8_t EPINTENCLR;",
+               "    volatile uint8_t EPINTENSET;",
+               "    uint8_t reserved1[0x16];",
+               "} usb_ep_regs_t;", "",
+               "typedef struct {",
+               "    volatile uint8_t CTRLA;",
+               "    uint8_t reserved0;",
+               "    volatile const uint8_t SYNCBUSY;",
+               "    volatile uint8_t QOSCTRL;",
+               "    uint8_t reserved1[4];",
+               "    volatile uint16_t CTRLB;",
+               "    volatile uint8_t DADD;",
+               "    uint8_t reserved2;",
+               "    volatile const uint8_t STATUS;",
+               "    volatile const uint8_t FSMSTATUS;",
+               "    uint8_t reserved3[2];",
+               "    volatile const uint16_t FNUM;",
+               "    uint8_t reserved4[2];",
+               "    volatile uint16_t INTENCLR;",
+               "    uint8_t reserved5[2];",
+               "    volatile uint16_t INTENSET;",
+               "    uint8_t reserved6[2];",
+               "    volatile uint16_t INTFLAG;",
+               "    uint8_t reserved7[2];",
+               "    volatile const uint16_t EPINTSMRY;",
+               "    uint8_t reserved8[2];",
+               "    volatile uint32_t DESCADD;",
+               "    volatile uint16_t PADCAL;",
+               "    uint8_t reserved9[0xD6];",
+               "    usb_ep_regs_t EP[8];",
+               "} usb_regs_t;", "",
+               "/* an endpoint bank in RAM (bank 0: OUT, bank 1: IN) */",
+               "typedef struct {",
+               "    volatile uint32_t ADDR;",
+               "    volatile uint32_t PCKSIZE;",
+               "    volatile uint16_t EXTREG;",
+               "    volatile uint8_t STATUS_BK;",
+               "    uint8_t reserved[5];",
+               "} usb_bank_t;", "",
+               "_Static_assert(offsetof(usb_regs_t, PADCAL) == 0x28, \"USB register "
+               "layout\");",
+               "_Static_assert(offsetof(usb_regs_t, EP) == 0x100, \"USB register layout\");",
+               "_Static_assert(sizeof(usb_ep_regs_t) == 0x20, \"USB register layout\");",
+               "_Static_assert(sizeof(usb_bank_t) == 0x10, \"USB register layout\");", "",
+               "#define USBR ((usb_regs_t *)0x41005000UL)",
+               "#define CTRLA_SWRST 0x01",
+               "#define CTRLA_ENABLE 0x02",
+               "#define CTRLB_DETACH 0x0001",
+               "#define DADD_ADDEN 0x80",
+               "#define INT_SOF 0x0004",
+               "#define INT_EORST 0x0008",
+               "#define EP_DTGLOUT 0x01",
+               "#define EP_DTGLIN 0x02",
+               "#define EP_STALLRQ0 0x10",
+               "#define EP_STALLRQ1 0x20",
+               "#define EP_BK0RDY 0x40",
+               "#define EP_BK1RDY 0x80",
+               "#define EP_TRCPT0 0x01",
+               "#define EP_TRCPT1 0x02",
+               "#define EP_RXSTP 0x10",
+               "#define PCK_SIZE64 (3UL << 28)",
+               "#define PCK_SIZE8 (0UL << 28)",
+               "#define PCK_MULTI(n) ((uint32_t)(n) << 14)",
+               "#define PCK_COUNT_MASK 0x3FFFUL", "",
+               "/* ── descriptors ── */",
+               "static const uint8_t dev_desc[18] = {",
+               "    18, 1, 0x00, 0x02,          /* USB 2.0 */",
+               "    0xEF, 0x02, 0x01,           /* composite with an interface association "
+               "*/",
+               "    64,                         /* endpoint 0 size */",
+               "    USB_VID & 0xFF, USB_VID >> 8, USB_PID & 0xFF, USB_PID >> 8,",
+               "    0x00, 0x01,                 /* device release 1.00 */",
+               "    1, 2, " + ("3" if u["serial"] else "0") +
+               ",                    /* manufacturer, product, serial number strings */",
+               "    1                           /* one configuration */",
+               "};", "",
+               "static const uint8_t cfg_desc[75] = {",
+               "    9, 2, 75, 0, 2, 1, 0, 0x80, 250,        /* 2 interfaces, bus "
+               "powered, 500 mA */",
+               "    8, 11, 0, 2, 0x02, 0x02, 0x01, 0,       /* interface association: "
+               "CDC ACM */",
+               "    9, 4, 0, 0, 1, 0x02, 0x02, 0x01, 0,     /* interface 0: "
+               "communication */",
+               "    5, 0x24, 0x00, 0x10, 0x01,              /* CDC header 1.10 */",
+               "    5, 0x24, 0x01, 0x00, 1,                 /* call management: data "
+               "interface 1 */",
+               "    4, 0x24, 0x02, 0x02,                    /* ACM: line coding, "
+               "control line state */",
+               "    5, 0x24, 0x06, 0, 1,                    /* union: 0 controls 1 */",
+               "    7, 5, 0x81, 0x03, 8, 0, 16,             /* EP1 IN interrupt, 8 "
+               "bytes */",
+               "    9, 4, 1, 0, 2, 0x0A, 0x00, 0x00, 0,     /* interface 1: data */",
+               "    7, 5, 0x02, 0x02, 64, 0, 0,             /* EP2 OUT bulk, 64 bytes "
+               "*/",
+               "    7, 5, 0x83, 0x02, 64, 0, 0              /* EP3 IN bulk, 64 bytes */",
+               "};", "",
+               "/* ── state ── */",
+               "static usb_bank_t ep_desc[4][2] __attribute__((aligned(4)));",
+               "static uint8_t ep0_out_buf[64] __attribute__((aligned(4)));",
+               "static uint8_t ep0_in_buf[64] __attribute__((aligned(4)));",
+               "static uint8_t acm_buf[8] __attribute__((aligned(4)));",
+               "static uint8_t out_buf[64] __attribute__((aligned(4)));",
+               "static uint8_t in_buf[64] __attribute__((aligned(4)));",
+               "static uint8_t str_buf[2 + 2 * 40];", "",
+               "static volatile uint8_t usb_config;          /* the configuration the "
+               "host set (0: none) */",
+               "static volatile uint8_t usb_line_state;      /* bit 0 DTR, bit 1 RTS */",
+               "static uint8_t line_coding[7] = {0x00, 0xC2, 0x01, 0x00, 0, 0, 8};   /* "
+               "115200 8N1 */",
+               "static uint8_t new_address;                  /* SET_ADDRESS: 0x80 | "
+               "address until the status stage */",
+               "static uint8_t ep0_out_request;              /* a request whose data comes "
+               "in the OUT stage */",
+               "static const uint8_t *ep0_data;              /* what endpoint 0 still has "
+               "to send */",
+               "static uint16_t ep0_left;",
+               "static uint8_t ep0_active, ep0_zlp;",
+               "static volatile uint8_t rx_buf[USB_RX_SIZE];",
+               "static volatile uint16_t rx_head, rx_tail;",
+               "static volatile uint8_t out_held;            /* a packet waits for room in "
+               "rx_buf */",
+               "static uint8_t tx_stalled;                   /* the host did not take the "
+               "last packet */"]
+        if u["touch"]:
+            cc += ["static volatile uint16_t reset_ms;         /* 1200 baud reset: ms to "
+                   "the reset */"]
+        cc += [""]
+        # endpoint 0
+        cc += ["static void ep0_arm_out(void)", "{",
+               "    ep_desc[0][0].PCKSIZE = PCK_SIZE64 | PCK_MULTI(64);",
+               "    USBR->EP[0].EPSTATUSCLR = EP_BK0RDY;", "}", "",
+               "static void ep0_chunk(void)", "{",
+               "    uint16_t n = ep0_left > 64 ? 64 : ep0_left;",
+               "    if (n)", "        memcpy(ep0_in_buf, ep0_data, n);",
+               "    ep0_data += n;", "    ep0_left = (uint16_t)(ep0_left - n);",
+               "    if (n < 64)", "        ep0_zlp = 0;                /* a short packet "
+               "ends it */",
+               "    ep_desc[0][1].PCKSIZE = PCK_SIZE64 | n;",
+               "    USBR->EP[0].EPSTATUSSET = EP_BK1RDY;", "}", "",
+               "/* sends at most wlen bytes in the IN data stage of a control request */",
+               "static void ep0_send(const void *data, uint16_t len, uint16_t wlen)", "{",
+               "    if (len > wlen)", "        len = wlen;",
+               "    ep0_data = (const uint8_t *)data;", "    ep0_left = len;",
+               "    ep0_zlp = (uint8_t)(len < wlen && len % 64 == 0 && len);",
+               "    ep0_active = 1;", "    ep0_chunk();", "}", "",
+               "static void ep0_status(void)", "{", "    ep0_send(NULL, 0, 0);", "}", "",
+               "static void ep0_stall(void)", "{",
+               "    USBR->EP[0].EPSTATUSSET = EP_STALLRQ0 | EP_STALLRQ1;", "}", "",
+               "/* a string descriptor of an ASCII text */",
+               "static uint16_t string_desc(const char *s)", "{", "    uint16_t n = 0;",
+               "    while (s[n] && n < 40) {",
+               "        str_buf[2 + 2 * n] = (uint8_t)s[n];",
+               "        str_buf[3 + 2 * n] = 0;", "        n++;", "    }",
+               "    str_buf[0] = (uint8_t)(2 + 2 * n);", "    str_buf[1] = 3;",
+               "    return str_buf[0];", "}", ""]
+        if u["serial"]:
+            cc += ["/* the serial number: the chip's 128 bit unique ID in hex */",
+                   "static uint16_t serial_desc(void)", "{",
+                   "    static const uint32_t addr[4] = {0x0080A00CUL, 0x0080A040UL, "
+                   "0x0080A044UL, 0x0080A048UL};",
+                   "    char s[33];", "    for (int w = 0; w < 4; w++) {",
+                   "        uint32_t v = *(const volatile uint32_t *)addr[w];",
+                   "        for (int i = 0; i < 8; i++) {",
+                   "            uint8_t d = (uint8_t)((v >> (28 - 4 * i)) & 0xF);",
+                   "            s[w * 8 + i] = (char)(d < 10 ? '0' + d : 'A' + d - 10);",
+                   "        }", "    }", "    s[32] = 0;", "    return string_desc(s);",
+                   "}", ""]
+        cc += ["/* the endpoints of the configuration */",
+               "static void configure(void)", "{",
+               "    USBR->EP[1].EPCFG = 0x40;                   /* bank 1: interrupt IN */",
+               "    ep_desc[1][1].ADDR = (uint32_t)acm_buf;",
+               "    ep_desc[1][1].PCKSIZE = PCK_SIZE8;",
+               "    USBR->EP[1].EPSTATUSCLR = EP_BK1RDY | EP_DTGLIN;",
+               "    USBR->EP[2].EPCFG = 0x03;                   /* bank 0: bulk OUT */",
+               "    ep_desc[2][0].ADDR = (uint32_t)out_buf;",
+               "    ep_desc[2][0].PCKSIZE = PCK_SIZE64 | PCK_MULTI(64);",
+               "    USBR->EP[2].EPINTENSET = EP_TRCPT0;",
+               "    USBR->EP[2].EPSTATUSCLR = EP_BK0RDY | EP_DTGLOUT;   /* ready to "
+               "receive */",
+               "    USBR->EP[3].EPCFG = 0x30;                   /* bank 1: bulk IN */",
+               "    ep_desc[3][1].ADDR = (uint32_t)in_buf;",
+               "    ep_desc[3][1].PCKSIZE = PCK_SIZE64;",
+               "    USBR->EP[3].EPSTATUSCLR = EP_BK1RDY | EP_DTGLIN;",
+               "    out_held = 0;", "    tx_stalled = 0;", "}", ""]
+        if u["touch"]:
+            cc += ["/* the line state or baud rate changed: 1200 baud with DTR dropped "
+                   "resets into the",
+                   "   bootloader (how the Arduino tools and SimpleAVR start an upload) */",
+                   "static void check_touch(void)", "{",
+                   "    uint32_t baud = (uint32_t)line_coding[0] | ((uint32_t)line_coding[1] "
+                   "<< 8) |",
+                   "                    ((uint32_t)line_coding[2] << 16) | "
+                   "((uint32_t)line_coding[3] << 24);",
+                   "    if (baud == 1200 && !(usb_line_state & 1)) {",
+                   "        reset_ms = 250;                     /* time for the status "
+                   "stage */",
+                   "        USBR->INTENSET = INT_SOF;           /* counted in the 1 ms "
+                   "start of frames */",
+                   "    } else if (reset_ms) {", "        reset_ms = 0;",
+                   "        USBR->INTENCLR = INT_SOF;", "    }", "}", ""]
+        touch = "            check_touch();" if u["touch"] else None
+        cc += ["static void setup(const uint8_t *s)", "{",
+               "    uint8_t type = s[0], req = s[1];",
+               "    uint16_t value = (uint16_t)(s[2] | (s[3] << 8));",
+               "    uint16_t index = (uint16_t)(s[4] | (s[5] << 8));",
+               "    uint16_t len = (uint16_t)(s[6] | (s[7] << 8));",
+               "    static uint8_t reply[2];",
+               "    if ((type & 0x60) == 0x00) {                /* standard */",
+               "        switch (req) {",
+               "        case 6:                                 /* GET_DESCRIPTOR */",
+               "            switch (value >> 8) {",
+               "            case 1:", "                ep0_send(dev_desc, sizeof dev_desc, "
+               "len);", "                return;",
+               "            case 2:", "                ep0_send(cfg_desc, sizeof cfg_desc, "
+               "len);", "                return;",
+               "            case 3:", "                switch (value & 0xFF) {",
+               "                case 0:", "                    str_buf[0] = 4;",
+               "                    str_buf[1] = 3;",
+               "                    str_buf[2] = 0x09;          /* English (US) */",
+               "                    str_buf[3] = 0x04;",
+               "                    ep0_send(str_buf, 4, len);", "                    return;",
+               "                case 1:",
+               "                    ep0_send(str_buf, string_desc(USB_MANUFACTURER), len);",
+               "                    return;", "                case 2:",
+               "                    ep0_send(str_buf, string_desc(USB_PRODUCT), len);",
+               "                    return;"]
+        if u["serial"]:
+            cc += ["                case 3:",
+                   "                    ep0_send(str_buf, serial_desc(), len);",
+                   "                    return;"]
+        cc += ["                }", "                break;", "            }",
+               "            break;                              /* a full speed device "
+               "has no qualifier */",
+               "        case 5:                                 /* SET_ADDRESS: after the "
+               "status stage */",
+               "            new_address = (uint8_t)(0x80 | (value & 0x7F));",
+               "            ep0_status();", "            return;",
+               "        case 9:                                 /* SET_CONFIGURATION */",
+               "            usb_config = (uint8_t)value;", "            if (usb_config)",
+               "                configure();", "            ep0_status();",
+               "            return;",
+               "        case 8:                                 /* GET_CONFIGURATION */",
+               "            reply[0] = usb_config;", "            ep0_send(reply, 1, len);",
+               "            return;",
+               "        case 0:                                 /* GET_STATUS */",
+               "            reply[0] = reply[1] = 0;", "            if ((type & 0x1F) == 2 && "
+               "(index & 0x0F) < 4)",
+               "                reply[0] = (USBR->EP[index & 0x0F].EPSTATUS & ((index & 0x80) "
+               "? EP_STALLRQ1 : EP_STALLRQ0)) ? 1 : 0;",
+               "            ep0_send(reply, 2, len);", "            return;",
+               "        case 1:                                 /* CLEAR_FEATURE */",
+               "        case 3:                                 /* SET_FEATURE */",
+               "            if ((type & 0x1F) == 2 && value == 0 && (index & 0x0F) && "
+               "(index & 0x0F) < 4) {",
+               "                uint8_t ep = index & 0x0F;      /* ENDPOINT_HALT */",
+               "                uint8_t bits = (index & 0x80) ? EP_STALLRQ1 : EP_STALLRQ0;",
+               "                if (req == 3)", "                    USBR->EP[ep].EPSTATUSSET = "
+               "bits;",
+               "                else", "                    USBR->EP[ep].EPSTATUSCLR = "
+               "(uint8_t)(bits | ((index & 0x80) ? EP_DTGLIN : EP_DTGLOUT));",
+               "            }", "            ep0_status();", "            return;",
+               "        case 10:                                /* GET_INTERFACE */",
+               "            reply[0] = 0;", "            ep0_send(reply, 1, len);",
+               "            return;",
+               "        case 11:                                /* SET_INTERFACE */",
+               "            ep0_status();", "            return;", "        }",
+               "    } else if ((type & 0x60) == 0x20) {         /* CDC class */",
+               "        switch (req) {",
+               "        case 0x20:                              /* SET_LINE_CODING: data "
+               "follows */",
+               "            ep0_out_request = req;", "            return;",
+               "        case 0x21:                              /* GET_LINE_CODING */",
+               "            ep0_send(line_coding, 7, len);", "            return;",
+               "        case 0x22:                              /* SET_CONTROL_LINE_STATE "
+               "*/",
+               "            usb_line_state = (uint8_t)value;"] + \
+            ([touch] if touch else []) + \
+            ["            ep0_status();", "            return;",
+             "        case 0x23:                              /* SEND_BREAK */",
+             "            ep0_status();", "            return;", "        }", "    }",
+             "    ep0_stall();", "}", ""]
+        # OUT data into the ring buffer
+        cc += ["/* a received packet into rx_buf; 0 when there is no room yet */",
+               "static uint8_t take_out(void)", "{",
+               "    uint16_t n = (uint16_t)(ep_desc[2][0].PCKSIZE & PCK_COUNT_MASK);",
+               "    uint16_t used = (uint16_t)((rx_head + USB_RX_SIZE - rx_tail) % "
+               "USB_RX_SIZE);",
+               "    if (n > USB_RX_SIZE - 1 - used)", "        return 0;",
+               "    for (uint16_t i = 0; i < n; i++) {", "        rx_buf[rx_head] = out_buf[i];",
+               "        rx_head = (uint16_t)((rx_head + 1) % USB_RX_SIZE);", "    }"] + \
+            _ub("usb_rx") + \
+            ["    ep_desc[2][0].PCKSIZE = PCK_SIZE64 | PCK_MULTI(64);",
+             "    USBR->EP[2].EPSTATUSCLR = EP_BK0RDY;          /* ready for the next */",
+             "    return 1;", "}", "",
+             "static void bus_reset(void)", "{", "    USBR->DADD = 0;", "    usb_config = 0;",
+             "    usb_line_state = 0;", "    ep0_active = 0;", "    ep0_out_request = 0;",
+             "    new_address = 0;", "    for (int i = 1; i < 8; i++)",
+             "        USBR->EP[i].EPCFG = 0;",
+             "    USBR->EP[0].EPCFG = 0x11;                   /* control, both banks */",
+             "    ep_desc[0][0].ADDR = (uint32_t)ep0_out_buf;",
+             "    ep_desc[0][1].ADDR = (uint32_t)ep0_in_buf;",
+             "    ep_desc[0][1].PCKSIZE = PCK_SIZE64;",
+             "    USBR->EP[0].EPINTENSET = EP_RXSTP | EP_TRCPT0 | EP_TRCPT1;",
+             "    ep0_arm_out();", "}", "",
+             "void USB_Handler(void)", "{", "    uint16_t f = USBR->INTFLAG;",
+             "    if (f & INT_EORST) {", "        USBR->INTFLAG = INT_EORST;",
+             "        bus_reset();", "    }"]
+        if u["touch"]:
+            cc += ["    if (f & INT_SOF) {", "        USBR->INTFLAG = INT_SOF;",
+                   "        if (reset_ms && --reset_ms == 0) {",
+                   "            /* the Arduino SAMD bootloader stays in the bootloader on "
+                   "this word at the",
+                   "               end of the RAM (as after a double press on RESET) */",
+                   "            *(volatile uint32_t *)(0x20000000UL + 0x8000UL - 4) = "
+                   "0x07738135UL;",
+                   "            NVIC_SystemReset();", "        }", "    }"]
+        cc += ["    uint8_t e0 = USBR->EP[0].EPINTFLAG;",
+               "    if (e0 & EP_RXSTP) {                        /* SETUP */",
+               "        uint8_t s[8];", "        memcpy(s, ep0_out_buf, 8);",
+               "        USBR->EP[0].EPINTFLAG = EP_RXSTP | EP_TRCPT0 | EP_TRCPT1;",
+               "        USBR->EP[0].EPSTATUSCLR = EP_BK1RDY;    /* drop what was not sent */",
+               "        ep0_active = 0;", "        ep0_out_request = 0;",
+               "        setup(s);", "        ep0_arm_out();", "    } else {",
+               "        if (e0 & EP_TRCPT0) {                   /* OUT: data or status */",
+               "            USBR->EP[0].EPINTFLAG = EP_TRCPT0;",
+               "            if (ep0_out_request == 0x20) {      /* the line coding */",
+               "                memcpy(line_coding, ep0_out_buf, 7);",
+               "                ep0_out_request = 0;"] + \
+            (["    " + touch] if touch else []) + \
+            ["                ep0_status();", "            }", "            ep0_arm_out();",
+             "        }",
+             "        if (e0 & EP_TRCPT1) {                   /* IN sent */",
+             "            USBR->EP[0].EPINTFLAG = EP_TRCPT1;",
+             "            if (new_address) {",
+             "                USBR->DADD = (uint8_t)(DADD_ADDEN | (new_address & 0x7F));",
+             "                new_address = 0;", "            }",
+             "            if (ep0_active) {",
+             "                if (ep0_left || ep0_zlp) {",
+             "                    if (!ep0_left)", "                        ep0_zlp = 0;",
+             "                    ep0_chunk();", "                } else {",
+             "                    ep0_active = 0;", "                }", "            }",
+             "        }", "    }",
+             "    if (USBR->EP[2].EPINTFLAG & EP_TRCPT0) {    /* bulk OUT: data from the "
+             "host */",
+             "        USBR->EP[2].EPINTFLAG = EP_TRCPT0;", "        if (!take_out())",
+             "            out_held = 1;                       /* NAK until usb_read() made "
+             "room */",
+             "    }", "}", ""]
+        # init and API
+        cc += ["void usb_init(void)", "{",
+               "    PM->AHBMASK.reg |= PM_AHBMASK_USB;"] + \
+            _clock_lines("USB", ("APBBMASK", "PM_APBBMASK_USB")) + \
+            ["    /* PA24 D-, PA25 D+: function G (USB) */",
+             "    PORT->Group[0].PINCFG[24].reg = PORT_PINCFG_PMUXEN;",
+             "    PORT->Group[0].PINCFG[25].reg = PORT_PINCFG_PMUXEN;",
+             "    PORT->Group[0].PMUX[12].reg = PORT_PMUX_PMUXE(6) | PORT_PMUX_PMUXO(6);",
+             "    USBR->CTRLA = CTRLA_SWRST;", "    while (USBR->SYNCBUSY & CTRLA_SWRST)",
+             "        ;",
+             "    /* the pads' factory calibration (NVM software calibration row) */",
+             "    uint32_t cal = *(const volatile uint32_t *)0x00806024UL;",
+             "    uint32_t transn = (cal >> 13) & 0x1F, transp = (cal >> 18) & 0x1F, "
+             "trim = (cal >> 23) & 0x07;",
+             "    if (transn == 0x1F)", "        transn = 5;", "    if (transp == 0x1F)",
+             "        transp = 29;", "    if (trim == 0x07)", "        trim = 3;",
+             "    USBR->PADCAL = (uint16_t)(transp | (transn << 6) | (trim << 12));",
+             "    USBR->DESCADD = (uint32_t)ep_desc;",
+             "    USBR->CTRLA = CTRLA_ENABLE;                 /* device mode */",
+             "    while (USBR->SYNCBUSY & CTRLA_ENABLE)", "        ;",
+             "    USBR->INTENSET = INT_EORST;", "    NVIC_EnableIRQ(USB_IRQn);",
+             "    USBR->CTRLB = 0;                            /* full speed, attach */"]
+        if stdio:
+            cc += ["    setvbuf(stdout, NULL, _IONBF, 0);     /* printf() sends at once */"]
+        cc += _ub("usb_init") + ["}", "",
+                                 "uint8_t usb_connected(void)", "{",
+                                 "    return usb_config && (usb_line_state & 1);", "}", "",
+                                 "uint32_t usb_baud(void)", "{",
+                                 "    return (uint32_t)line_coding[0] | "
+                                 "((uint32_t)line_coding[1] << 8) |",
+                                 "           ((uint32_t)line_coding[2] << 16) | "
+                                 "((uint32_t)line_coding[3] << 24);", "}", "",
+                                 "uint16_t usb_available(void)", "{",
+                                 "    return (uint16_t)((rx_head + USB_RX_SIZE - rx_tail) % "
+                                 "USB_RX_SIZE);", "}", "",
+                                 "int16_t usb_read(void)", "{",
+                                 "    if (rx_head == rx_tail)", "        return -1;",
+                                 "    uint8_t b = rx_buf[rx_tail];",
+                                 "    rx_tail = (uint16_t)((rx_tail + 1) % USB_RX_SIZE);",
+                                 "    if (out_held) {                 /* room for the "
+                                 "packet that waits? */",
+                                 "        NVIC_DisableIRQ(USB_IRQn);",
+                                 "        if (out_held && take_out())",
+                                 "            out_held = 0;",
+                                 "        NVIC_EnableIRQ(USB_IRQn);", "    }",
+                                 "    return b;", "}", "",
+                                 "uint8_t usb_getc(void)", "{", "    int16_t b;",
+                                 "    while ((b = usb_read()) < 0)", "        ;",
+                                 "    return (uint8_t)b;", "}", "",
+                                 "/* waits until the IN bank is free; 0 when the host does "
+                                 "not take it */",
+                                 "static uint8_t in_wait(void)", "{",
+                                 "    uint32_t t = tx_stalled ? 1 : USB_TX_TIMEOUT;",
+                                 "    while (USBR->EP[3].EPSTATUS & EP_BK1RDY) {",
+                                 "        if (!usb_config || --t == 0) {",
+                                 "            tx_stalled = 1;", "            return 0;",
+                                 "        }", "    }", "    tx_stalled = 0;",
+                                 "    return 1;", "}", "",
+                                 "static void in_send(const uint8_t *data, uint16_t n)",
+                                 "{", "    if (n)", "        memcpy(in_buf, data, n);",
+                                 "    ep_desc[3][1].PCKSIZE = PCK_SIZE64 | n;",
+                                 "    USBR->EP[3].EPSTATUSSET = EP_BK1RDY;", "}", "",
+                                 "void usb_write(const uint8_t *data, uint16_t len)", "{",
+                                 "    if (!usb_connected())", "        return;",
+                                 "    while (len) {",
+                                 "        uint16_t n = len > 64 ? 64 : len;",
+                                 "        if (!in_wait())", "            return;",
+                                 "        in_send(data, n);", "        data += n;",
+                                 "        len = (uint16_t)(len - n);",
+                                 "        if (!len && n == 64 && in_wait())",
+                                 "            in_send(NULL, 0);       /* a full packet "
+                                 "ends with an empty one */",
+                                 "    }", "}", "",
+                                 "void usb_putc(char c)", "{",
+                                 "    usb_write((const uint8_t *)&c, 1);", "}", "",
+                                 "void usb_puts(const char *s)", "{",
+                                 "    usb_write((const uint8_t *)s, (uint16_t)strlen(s));",
+                                 "}", ""]
+        if stdio:
+            cc += _newlib_lines("usb_putc", "usb_getc", True)
+        cc += _ub("functions", "") + [""]
+        return hdr, "\n".join(cc)
+
     def main(self, mods):
         m = _head("main.c", f"{device_name(self.c)} (Arduino {BOARDS[self.tg][0]})")
         m += ["#include " + INCLUDES[0], '#include "board.h"', '#include "system.h"'] + \
@@ -1609,12 +2310,13 @@ class _Gen:
 
 def modules(cfg, lang="c"):
     out = ["gpio"]
+    sp = sercom_plan(cfg)
     for m in ("uart", "spi", "i2c"):
-        if used(cfg, m):
+        if used(cfg, m) and m in sp:
             out.append(m)
     if any(used(cfg, t) for t in TIMERS):
         out.append("timer")
-    for m in ("adc", "dac"):
+    for m in ("adc", "dac", "usb"):
         if used(cfg, m):
             out.append(m)
     return out

@@ -1,7 +1,7 @@
 """The code generator's window for the ATSAMD21G18A on the Arduino MKR WiFi 1010 and the
 Arduino Zero: the board with its header pins (a click gives a pin its function), pages with the settings of
-the peripherals (clocks, Serial1, SPI, I2C, TCC / TC timers, ADC, DAC), a preview of the
-code and Generate. The drawing, the pages and Generate are those of the AVR window
+the peripherals (clocks, sleep, UART / SPI / I2C, TCC / TC timers, ADC, DAC, comparators,
+DMA, events, RTC, I2S, NVM, USB), a preview of the code and Generate. The drawing, the pages and Generate are those of the AVR window
 (simpleavr_codegen_ui), driven by simpleavr_codegen_samd."""
 
 import os
@@ -18,7 +18,9 @@ PAGES = (("pin", "Pin", None), ("system", "System", "#a0a0a0"),
          ("uart", "UART", "uart"), ("spi", "SPI", "spi"), ("i2c", "I2C", "i2c"),
          ("tcc0", "TCC0", "timer"), ("tcc1", "TCC1", "timer"), ("tcc2", "TCC2", "timer"),
          ("tc3", "TC3", "timer"), ("tc4", "TC4", "timer"), ("tc5", "TC5", "timer"),
-         ("adc", "ADC", "analog"), ("dac", "DAC", "analog"), ("usb", "USB", "uart"),
+         ("adc", "ADC", "analog"), ("dac", "DAC", "analog"), ("ac", "AC", "analog"),
+         ("dma", "DMA", "#ffcc80"), ("evsys", "Events", "event"), ("rtc", "RTC", "clock"),
+         ("i2s", "I2S", "audio"), ("nvm", "Memory", "#a0a0a0"), ("usb", "USB", "uart"),
          ("code", "Code preview", None))
 
 
@@ -65,9 +67,22 @@ class SamdCodeGenWindow(CodeGenWindow):
             target = "zero"
         fresh = not os.path.exists(self.path)
         self.cfg = sg.default_config(target) if fresh else sg.load_config(self.path, target)
+        self.cfg["system"]["found_headers"] = self._pack_style(prj)
         self.sel = None
         self._fill_targets()
         self.refresh()
+
+    def _pack_style(self, prj):
+        """The header style ('asf' / 'dfp3') of the device pack the project builds with."""
+        try:
+            flags = prj.arm_flags(self.main.cfg())
+        except Exception:                       # noqa: BLE001 (no project / device)
+            flags = []
+        dirs = [flags[i + 1] for i, f in enumerate(flags[:-1]) if f == "-isystem"]
+        for p in dirs:
+            if os.path.isfile(os.path.join(p, "sam.h")):
+                return sg.detect_header_style(p)
+        return None
 
     def _fill_targets(self):
         dev = sg.device_of(self.cfg["target"])
@@ -76,7 +91,7 @@ class SamdCodeGenWindow(CodeGenWindow):
         for v, t in sg.targets_for(dev):
             self.target.addItem(t, v)
         self.target.blockSignals(False)
-        self.legend.set_entries(sg.LEGEND)
+        self.legend.set_entries(sg.LEGEND, sg.KIND_COLORS)
         d = self.main.device() if hasattr(self.main, "device") else None
         ok = d is not None and d.name.lower() == dev
         self.dev_info.setText(sg.device_text(dev, d.flash_size if ok else None,
@@ -233,12 +248,12 @@ class SamdCodeGenWindow(CodeGenWindow):
         self.pin_level.setCurrentIndex(int(pc["level"]))
         self.pin_pullc.setCurrentIndex(max(0, self.pin_pullc.findData(pc["pull"])))
         self.pin_sense.setCurrentIndex(max(0, self.pin_sense.findData(pc["sense"])))
-        for (lb, wid), en in zip(self.pin_rows[2:], (f == "gpio_out",
-                                                     f in ("gpio_in", "extint"),
-                                                     f == "extint")):
+        for (lb, wid), en in zip(self.pin_rows[2:], (f in ("gpio_out", "uart_de"),
+                                                     f in ("gpio_in", "extint", "evin"),
+                                                     f in ("extint", "evin"))):
             lb.setEnabled(en)
             wid.setEnabled(en)
-        for wid, val, en in ((self.pin_filter, pc["filter"], f == "extint"),
+        for wid, val, en in ((self.pin_filter, pc["filter"], f in ("extint", "evin")),
                              (self.pin_drive, pc["drive"], f == "gpio_out")):
             wid.blockSignals(True)
             wid.setChecked(bool(val))
@@ -262,6 +277,24 @@ class SamdCodeGenWindow(CodeGenWindow):
         elif "_wo" in f:
             t = sg.FUNCS[f][3]
             notes.append(f"{t.upper()} channel {sg.timer_channel(t, f)}: {t}_set_duty().")
+        elif f == "evin":
+            notes.append(f"EXTINT{ext} as an event generator (no interrupt): pick it on the "
+                         "Events page or as a timer's capture / fault source. A capture of "
+                         "period and pulse width needs the sense 'High level' or 'Low level'.")
+        elif f == "uart_de":
+            notes.append("RS-485 driver enable: high while the UART sends, low after the "
+                         "last stop bit (UART page).")
+        elif f.startswith("gclk_io"):
+            g_ = int(f[-1])
+            notes.append(f"Puts out generator {g_}" + (
+                f": {sg.GENS[g_]}." if g_ in sg.GENS else
+                " (its source and divider: System page)."))
+        elif f.startswith("ac_ain"):
+            notes.append(f"Comparator input {f[3:].upper()} (AC page).")
+        elif f.startswith("ac_cmp"):
+            notes.append(f"The output of comparator AC{f[-1]} (AC page).")
+        elif f.startswith("i2s_"):
+            notes.append("I2S (I2S page).")
         self.pin_note.setText("\n".join(notes))
 
     # ── pages ──
@@ -285,7 +318,42 @@ class SamdCodeGenWindow(CodeGenWindow):
                            f"{sg.fmt_hz(self.f_cpu)}.")
             return "<br>".join(out)
         p.info(clock_hint)
+        p.edit_combo("XOSC frequency", d, "xosc_hz", (8_000_000, 12_000_000, 16_000_000,
+                                                      24_000_000, 32_000_000), "",
+                     vis=lambda c: c["system"]["clock"] == "xosc")
+        p.check("XOSC: a crystal at XIN / XOUT (off: a clock at XIN)", d, "xosc_xtal",
+                vis=lambda c: c["system"]["clock"] == "xosc",
+                put=lambda c, v: (c["system"].__setitem__("xosc_xtal", v),
+                                  sg.set_clock(c, c["system"]["clock"])))
         p.check("SysTick every 1 ms (system_millis(), system_delay_ms())", d, "systick")
+        p.section("Clock generators and outputs")
+        srcs = [(k, t) for k, t, _ in sg.GEN_SRCS]
+        for g_ in (6, 7):
+            p.combo(f"GCLK{g_} source", lambda c, g_=g_: c["system"][f"gen{g_}"], "src", srcs,
+                    en=lambda c, g_=g_: bool(sg.gclk_out(c, g_)))
+            p.spin(f"GCLK{g_} divider", lambda c, g_=g_: c["system"][f"gen{g_}"], "div", 1, 255,
+                   en=lambda c, g_=g_: bool(sg.gclk_out(c, g_)))
+
+        def gens(c):
+            plan = sg.gen_plan(c)
+            rows = [f"GCLK0: the CPU clock, {sg.fmt_hz(sg.cpu_hz(c))}"]
+            for g_, (src, div, why) in sorted(plan.items()):
+                rows.append(f"GCLK{g_}: {src.upper()} / {div} = "
+                            f"{sg.fmt_hz(sg.gen_src_hz(c, src) / div)} ({why})" +
+                            (f", out at {', '.join(sg.gclk_out(c, g_))}" if sg.gclk_out(c, g_)
+                             else ""))
+            return ("<br>".join(rows) + "<br>A pin puts out a generator with the function "
+                    "'GCLK_IO[n]' (pin menu).")
+        p.info(gens)
+        p.section("Sleep and power")
+        p.combo("Sleep mode (system_sleep())", d, "sleep", list(sg.SLEEPS))
+        p.combo("Brown-out (BOD33)", d, "bod", list(sg.BODS))
+        p.spin("BOD33 level", d, "bod_level", 0, 63, en=lambda c: c["system"]["bod"] != "keep")
+        p.check("BOD33 hysteresis", d, "bod_hyst", en=lambda c: c["system"]["bod"] != "keep")
+        p.check("Turn off the clocks of the parts not used (PM masks)", d, "power_save")
+        p.check("Keep the reset cause (system_reset_flags())", d, "reset_cause")
+        p.info(lambda c: "The voltage of a BOD33 level: the data sheet's BOD33 table "
+               "(a higher level is a higher voltage)." if c["system"]["bod"] != "keep" else "")
         p.section("Watchdog")
         p.combo("Watchdog", d, "wdt", [("off", "Off"), ("on", "Reset")])
         p.combo("Time-out", d, "wdt_period", list(sg.WDT_PERIODS),
@@ -293,6 +361,20 @@ class SamdCodeGenWindow(CodeGenWindow):
         p.section("Files")
         p.check("Write main.c (calls system_init(); its user code stays)", d, "main",
                 tip="A main.c that was not generated is kept as .bak")
+        names = {"asf": "Atmel", "dfp3": "Microchip"}
+
+        def styles(c):
+            found = c["system"].get("found_headers")
+            return [("auto", f"Automatic: {names[found or 'asf']}")] + \
+                list(sg.HEADER_STYLES[1:])
+        p.combo("Device headers", d, "headers", styles,
+                tip="The register names of the SAM D21 device pack the project builds with: "
+                    "Atmel's (SAMD21_DFP 1.x, Arduino) or Microchip's (SAMD21_DFP 3.x)")
+        p.info(lambda c: "Register names of " + (
+            "SAMD21_DFP 3.x: PORT_REGS->GROUP[0].PORT_OUT" if sg.header_style(c) == "dfp3"
+            else "SAMD21_DFP 1.x / Arduino: PORT->Group[0].OUT.reg") + (
+            "" if c["system"].get("found_headers") else
+            "<br>The project's device pack was not found; Atmel names are used."))
         p.info(lambda c: "Files: board.h, " + ", ".join(
             f"{m}.c/.h" for m in ["system"] + sg.modules(c)) + (
             ", main.c" if c["system"]["main"] else ""))
@@ -360,13 +442,24 @@ class SamdCodeGenWindow(CodeGenWindow):
             r = sg.uart_baud(self.f_cpu, c["uart"]["baud"])
             if r is None:
                 return "This baud rate is above the clock / 16."
-            return f"BAUD = {r[0]}: {r[1]:.0f} baud, error {r[2]:+.2f} %"
+            fs = sg.funcs_of(c, "uart")
+            extra = []
+            if "uart_rts" in fs or "uart_cts" in fs:
+                extra.append("RTS / CTS flow control (TX pad 0, RX pad 1, RTS pad 2, CTS pad 3)")
+            de = sg.func_pins(c, "uart_de")
+            if de:
+                extra.append(f"RS-485: {de[0]} is high while sending")
+            return (f"BAUD = {r[0]}: {r[1]:.0f} baud, error {r[2]:+.2f} %" +
+                    ("<br>" + "; ".join(extra) + "." if extra else
+                     "<br>Flow control: give pins the functions RTS / CTS of the same SERCOM; "
+                     "RS-485: any pin as 'RS-485 driver enable' (pin menus)."))
         p.info(info)
         return p
 
     def _page_spi(self):
         p = Page(self, "SPI", lambda c: (
-            f"spi.c / spi.h: master {self._sercom_text(c, 'spi')}. " +
+            f"spi.c / spi.h: {'client' if sg.spi_slave(c) else 'master'} "
+            f"{self._sercom_text(c, 'spi')}. " +
             ("The Zero's SPI is at the ICSP pins (D11..D13 have no SPI pads). "
              if c["target"] == "zero" else "") +
             "Chip selects: GPIO outputs with a name."))
@@ -377,20 +470,29 @@ class SamdCodeGenWindow(CodeGenWindow):
                 None, get=g, put=s)
         on = lambda c: sg.used(c, "spi")                # noqa: E731
         self._sercom_combo(p, "spi")
+        p.combo("Role", d, "role", [("master", "Master (host)"),
+                                    ("slave", "Client: the host clocks, SS selects")], en=on)
+        p.spin("Client buffer", d, "buf", 1, 1024, " bytes",
+               en=lambda c: on(c) and sg.spi_slave(c))
         p.combo("Mode", d, "mode", [(0, "0 (CPOL 0, CPHA 0)"), (1, "1 (CPOL 0, CPHA 1)"),
                                     (2, "2 (CPOL 1, CPHA 0)"), (3, "3 (CPOL 1, CPHA 1)")], en=on)
         p.combo("Bit order", d, "order", [("msb", "MSB first"), ("lsb", "LSB first")], en=on)
         p.edit_combo("SCK frequency", d, "freq", (250000, 500000, 1000000, 2000000, 4000000,
-                                                   8000000, 12000000), "", en=on)
+                                                   8000000, 12000000), "",
+                     en=lambda c: on(c) and not sg.spi_slave(c))
         p.info(lambda c: "" if not on(c) else
-               "BAUD = {}: SCK {}. spi_transfer(), spi_transfer_buf().".format(
+               "spi_set_reply(), spi_available(), spi_read(): the bytes of a transfer (SS low "
+               ".. high). SS is the pin with the function SS." if sg.spi_slave(c) else
+               "BAUD = {}: SCK {}. spi_transfer(), spi_transfer_buf(). A pin with the "
+               "function SS is driven by the hardware (MSSEN).".format(
                    *(lambda r: (r[0], sg.fmt_hz(r[1])))(sg.spi_baud(self.f_cpu,
                                                                      c["spi"]["freq"]))))
         return p
 
     def _page_i2c(self):
         p = Page(self, "I2C", lambda c: (
-            f"i2c.c / i2c.h: master {self._sercom_text(c, 'i2c')}. SDA / SCL only at "
+            f"i2c.c / i2c.h: {'client' if sg.i2c_slave(c) else 'master'} "
+            f"{self._sercom_text(c, 'i2c')}. SDA / SCL only at "
             "PA08 / PA09, PA16 / PA17 or PA22 / PA23 (the I2C pads). " +
             ("On the MKR WiFi 1010 the battery charger (BQ24195L, 0x6B) and the crypto chip "
              "(ECCX08, 0x60) are on SDA / SCL (PA08 / PA09), with pull-ups."
@@ -402,13 +504,22 @@ class SamdCodeGenWindow(CodeGenWindow):
                 None, get=g, put=s)
         on = lambda c: sg.used(c, "i2c")                # noqa: E731
         self._sercom_combo(p, "i2c")
+        p.combo("Role", d, "role", [("master", "Master (host)"),
+                                    ("slave", "Client at an address, with registers")], en=on)
+        cl = lambda c: on(c) and sg.i2c_slave(c)        # noqa: E731
+        ma = lambda c: on(c) and not sg.i2c_slave(c)    # noqa: E731
+        p.spin("Client address", d, "address", 0x08, 0x77, hexa=True, en=cl)
+        p.spin("Client registers", d, "regs", 1, 256, en=cl)
         p.edit_combo("SCL frequency", d, "freq", (10000, 50000, 100000, 400000, 1000000), "",
-                     en=on)
-        p.check("Time-out when the bus hangs", d, "timeout", en=on)
+                     en=ma)
+        p.check("Time-out when the bus hangs", d, "timeout", en=ma)
 
         def info(c):
             if not on(c):
                 return ""
+            if sg.i2c_slave(c):
+                return ("i2c_regs[]: the host writes a register number, then data; a read "
+                        "goes on from that register. i2c_written is set by a write.")
             r = sg.i2c_baud(self.f_cpu, c["i2c"]["freq"])
             if r is None:
                 return "This frequency cannot be reached."
@@ -459,20 +570,83 @@ class SamdCodeGenWindow(CodeGenWindow):
                    en=lambda c, ch=ch: on(c) and c[t]["mode"] != "timer" and
                    (not tcc or ch in dict(sg.timer_duty_channels(c, t))))
         p.check("Interrupt each period" + (" (overflow)" if tcc else " (CC0 match)"), d, "irq",
-                en=on)
+                en=lambda c: on(c) and c[t]["mode"] != "capture")
+        p.combo("Clock", d, "clk", list(sg.TIMER_CLKS), en=on,
+                tip={"tcc0": "TCC0 and TCC1", "tcc1": "TCC0 and TCC1", "tcc2": "TCC2 and TC3",
+                     "tc3": "TCC2 and TC3", "tc4": "TC4 and TC5", "tc5": "TC4 and TC5"}[t] +
+                " share one clock")
+        p.check("One-shot: stop at the end of each period (retrigger to run again)", d,
+                "oneshot", en=on)
+        cap = lambda c: on(c) and c[t]["mode"] == "capture"     # noqa: E731
+        p.section("Capture and events")
+        p.combo("Capture input (event)", d, "cap_src", lambda c: sg.ev_sources(c),
+                vis=lambda c: c[t]["mode"] == "capture", en=cap,
+                tip="An EXTINT line of a pin with 'Event input' / 'External interrupt', or a "
+                    "comparator; it gets an event channel of its own")
+        if tcc:
+            p.combo("Capture order", d, "ev1", [("ppw", "Period in CC0, pulse width in CC1"),
+                                                ("pwp", "Pulse width in CC0, period in CC1")],
+                    vis=lambda c: c[t]["mode"] == "capture", en=cap)
+            p.combo("Event input 0", d, "ev0", list(sg.TCC_EVACT0[:-1]),
+                    en=lambda c: on(c) and c[t].get("fault") != "nonrec",
+                    tip="Takes the event of a channel whose user is " + t.upper() + " EV0 "
+                        "(Events page)")
+            p.combo("Event input 1", d, "ev1", list(sg.TCC_EVACT1[:5]),
+                    vis=lambda c: c[t]["mode"] != "capture", en=on,
+                    tip="Takes the event of a channel whose user is " + t.upper() + " EV1")
+            for ch in range(sg.TCC_CC[t]):
+                p.check(f"CC{ch} captures at event MC{ch}", d, None,
+                        get=lambda c, ch=ch: c[t]["mc_capture"][ch],
+                        put=lambda c, v, ch=ch: c[t]["mc_capture"].__setitem__(ch, v),
+                        en=on, tip=f"Needs a channel whose user is {t.upper()} MC{ch}")
+            p.section("Fault")
+            p.combo("Fault", d, "fault", [("off", "Off"),
+                                          ("nonrec", "Non-recoverable: outputs to a level"),
+                                          ("rec", "Recoverable: halt while active")], en=on)
+            fon = lambda c: on(c) and c[t].get("fault", "off") != "off"   # noqa: E731
+            p.combo("Fault input (event)", d, "fault_src", lambda c: sg.ev_sources(c), en=fon)
+            p.combo("Outputs at a fault", d, "fault_level", [(0, "Low"), (1, "High")],
+                    en=lambda c: fon(c) and c[t]["fault"] == "nonrec")
+            p.check("Fault when the input is low (invert)", d, "fault_inv",
+                    en=lambda c: fon(c) and c[t]["fault"] == "rec")
+            if t in sg.TCC_DTI:
+                p.section("Dead time (half bridges)")
+                for ch in range(4):
+                    p.check(f"Channel {ch}: WO[{ch}] low side, WO[{ch + 4}] high side", d, None,
+                            get=lambda c, ch=ch: c[t]["dt"][ch],
+                            put=lambda c, v, ch=ch: c[t]["dt"].__setitem__(ch, v), en=on)
+                dton = lambda c: on(c) and any(c[t]["dt"])      # noqa: E731
+                p.spin("Low side dead time", d, "dtls", 0, 255, " clocks", en=dton)
+                p.spin("High side dead time", d, "dths", 0, 255, " clocks", en=dton)
+        else:
+            p.combo("Capture order", d, "evact", [("ppw", "Period in CC0, pulse width in CC1"),
+                                                  ("pwp", "Pulse width in CC0, period in CC1")],
+                    vis=lambda c: c[t]["mode"] == "capture", en=cap,
+                    get=lambda c: "pwp" if c[t].get("evact") == "pwp" else "ppw")
+            p.combo("Event input", d, "evact", list(sg.TC_EVACTS[:4]),
+                    vis=lambda c: c[t]["mode"] != "capture", en=on,
+                    tip="Takes the event of a channel whose user is " + t.upper() + " EVU")
 
         def info(c):
             if not on(c):
                 return ""
+            if c[t]["mode"] == "capture":
+                return (f"{t}_cap_period, {t}_cap_width (in clocks of "
+                        f"{sg.fmt_hz(sg.timer_clock(c, t, self.f_cpu) / c[t]['presc'])}) and "
+                        f"{t}_cap_new; the interrupt runs the user code {t}_capture.")
             hz = sg.timer_freq(c, t, self.f_cpu)
             ch = sg.timer_duty_channels(c, t)
-            return (f"{sg.fmt_hz(hz)}, one step {sg.fmt_hz(self.f_cpu / c[t]['presc'])}. "
+            return (f"{sg.fmt_hz(hz)}, one step "
+                    f"{sg.fmt_hz(sg.timer_clock(c, t, self.f_cpu) / c[t]['presc'])}. "
                     + ("Channels: " + ", ".join(
                         f"CC{n} " + " / ".join(sg.board_name(c['target'], x) for x in ps)
                         for n, ps in ch) + ". " if ch else "") +
                     f"{t}_set_duty(), {t}_set_period(), {t}_start() / {t}_stop()" +
                     (f"; the interrupt runs the user code {t}_"
-                     f"{'overflow' if tcc else 'period'}." if c[t]["irq"] else "."))
+                     f"{'overflow' if tcc else 'period'}." if c[t]["irq"] else ".") +
+                    (f" {t}_pattern() sets output levels by pattern."
+                     if t in sg.TCC_PATT else "") +
+                    (f" {t}_retrigger() starts the next shot." if c[t].get("oneshot") else ""))
         p.info(info)
         return p
 
@@ -505,12 +679,36 @@ class SamdCodeGenWindow(CodeGenWindow):
         p.combo("Reference", d, "ref", [(k, t) for k, t, _, _ in sg.ADC_REFS])
         p.spin("AREF voltage", d, "aref_mv", 1000, 3300, " mV",
                en=lambda c: c["adc"]["ref"] == "arefa")
+        p.combo("Gain", d, "gain", list(sg.ADC_GAINS))
         p.combo("Resolution", d, "res", list(sg.ADC_RES))
+        p.combo("Averaging (12 bit)", d, "avg", [(n, "Off" if n == 1 else f"{n} samples")
+                                                 for n in sg.ADC_AVGS],
+                en=lambda c: c["adc"]["res"] == 12)
         p.spin("Sample time (SAMPLEN)", d, "samplen", 0, 63, " half clocks + 1")
         p.check("Temperature sensor (ADC_CH_TEMP)", d, "temp")
+
+        def negs(c):
+            return [("gnd", "GND (single-ended)")] + [
+                (q, f"{q} {sg.board_name(c['target'], q, '')} (AIN{sg.PINS[q][1]}): "
+                    "differential")
+                for q in sg.func_pins(c, "ain") if sg.PINS[q][1] < 8]
+        p.combo("Negative input", d, "neg", negs, en=on,
+                tip="Differential: an ADC input pin AIN0 .. AIN7; the results are signed")
+        p.section("Conversions by themselves")
+        p.combo("Input of the started conversions", d, "chan",
+                lambda c: [("", "The first input")] + [(n, f"ADC_CH_{n}")
+                                                       for n, _ in sg.adc_channels(c)], en=on)
+        p.check("Free running", d, "freerun", en=on)
+        p.check("Interrupt with each result (adc_value, adc_new)", d, "irq", en=on)
+        p.section("Window")
+        p.combo("Window", d, "win", list(sg.ADC_WINS), en=on)
+        won = lambda c: on(c) and c["adc"]["win"] != "off"    # noqa: E731
+        p.spin("Lower limit", d, "winlt", 0, 65535, en=won)
+        p.spin("Upper limit", d, "winut", 0, 65535, en=won)
         p.info(lambda c: "Not used: no pin is an ADC input." if not on(c) else
                f"ADC clock {sg.fmt_hz(self.f_cpu / sg.adc_div(self.f_cpu))} (clock / "
-               f"{sg.adc_div(self.f_cpu)}). Channels: " +
+               f"{sg.adc_div(self.f_cpu)}), full scale {sg.adc_vref_mv(c)} mV. "
+               "A conversion starts also with an event to ADC START (Events page). Channels: " +
                ", ".join(f"ADC_CH_{n} (0x{x:02X})" for n, x in sg.adc_channels(c)))
         return p
 
@@ -524,27 +722,200 @@ class SamdCodeGenWindow(CodeGenWindow):
                 en=lambda c: sg.used(c, "dac"))
         return p
 
+    # ── comparators ──
+    def _page_ac(self):
+        p = Page(self, "Analog comparators (AC)", "ac.c / ac.h: two comparators; inputs "
+                 "AIN0 .. AIN3 are the pins with the function 'AC AINn' (PA04 .. PA07), the "
+                 "outputs CMP0 / CMP1 can go to pins. ac_read(n) gives the state.")
+        for n in range(2):
+            d = lambda c, n=n: c["ac"]["cmp"][n]        # noqa: E731
+            on = lambda c, n=n: c["ac"]["cmp"][n]["on"]  # noqa: E731
+            p.section(f"AC{n}")
+            p.check(f"Use comparator {n}", d, "on")
+            p.combo("Positive input", d, "pos", list(sg.AC_POSS), en=on)
+            p.combo("Negative input", d, "neg", list(sg.AC_NEGS), en=on)
+            p.spin("VSCALE (VDD x (n + 1) / 64)", d, "vscale", 0, 63, en=on)
+            p.combo("Speed", d, "speed", [("high", "High"), ("low", "Low power")], en=on)
+            p.check("Hysteresis", d, "hyst", en=on)
+            p.check("Single shot (ac_start())", d, "single", en=on)
+            p.combo("Filter", d, "filter", [(0, "Off"), (3, "Majority of 3"),
+                                            (5, "Majority of 5")], en=on)
+            p.combo("Interrupt", d, "irq", list(sg.AC_IRQS), en=on)
+        p.section("Window")
+        d = lambda c: c["ac"]                           # noqa: E731
+        both = lambda c: all(x["on"] for x in c["ac"]["cmp"])   # noqa: E731
+        p.check("Window: AC0 upper, AC1 lower limit", d, "window", en=both)
+        p.combo("Window interrupt", d, "win_irq", list(sg.AC_WINS),
+                en=lambda c: both(c) and c["ac"]["window"])
+        p.info(lambda c: "Events: AC COMP0 / COMP1 / WIN0 as generators, AC SOC0 / SOC1 "
+               "(start) as users (Events page).")
+        return p
+
+    # ── DMA ──
+    def _page_dma(self):
+        p = Page(self, "DMA controller (DMAC)", "dma.c / dma.h: dma_chN_start(src, dst, "
+                 "count) per channel; a trigger (a peripheral or software) moves a beat, a "
+                 "block or the whole transfer.")
+        top = lambda c: c["dma"]                        # noqa: E731
+        p.combo("Channel", top, "sel",
+                lambda c: [(n, f"Channel {n}" + (" (on)" if ch["on"] else ""))
+                           for n, ch in enumerate(c["dma"]["ch"])])
+        d = lambda c: c["dma"]["ch"][c["dma"]["sel"]]   # noqa: E731
+        on = lambda c: d(c)["on"]                       # noqa: E731
+        p.check("Use this channel", d, "on")
+        p.combo("Trigger", d, "trig", [(k, "Software" if k == "SW" else k.replace("_", " "))
+                                       for k in sg.DMA_TRIGS], en=on)
+        p.combo("Per trigger", d, "act", list(sg.DMA_ACTS), en=on)
+        p.combo("Beat size", d, "size", [(8, "8 bit"), (16, "16 bit"), (32, "32 bit")], en=on)
+        p.check("Source address increments", d, "src_inc", en=on)
+        p.check("Destination address increments", d, "dst_inc", en=on)
+        p.check("Circular (starts again by itself)", d, "circular", en=on)
+        p.check("Interrupt when done (user code dma_chN_done)", d, "irq", en=on)
+        p.combo("Priority", d, "prio", [(n, str(n)) for n in range(4)], en=on)
+        ev = lambda c: on(c) and c["dma"]["sel"] < 4    # noqa: E731
+        p.combo("Event input (channels 0 .. 3)", d, "evact", list(sg.DMA_EVACTS), en=ev)
+        p.check("Event output at each block (channels 0 .. 3)", d, "evout", en=ev)
+        p.info(lambda c: "On: " + (", ".join(str(n) for n, ch in enumerate(c["dma"]["ch"])
+                                             if ch["on"]) or "none") +
+               ". The event input needs a channel whose user is DMAC CH n (Events page).")
+        return p
+
+    # ── events ──
+    def _page_evsys(self):
+        p = Page(self, "Event system (EVSYS)", "evsys.c / evsys.h: a channel takes the event "
+                 "of a generator to up to three users, without the CPU. The generators' and "
+                 "users' own event bits are set by their init functions.")
+        top = lambda c: c["evsys"]                      # noqa: E731
+        p.combo("Channel", top, "sel",
+                lambda c: [(n, f"Channel {n}" + (f": {sg.ev_gen_text(ch['gen'])}"
+                                                 if ch["gen"] else ""))
+                           for n, ch in enumerate(c["evsys"]["ch"])])
+        d = lambda c: c["evsys"]["ch"][c["evsys"]["sel"]]   # noqa: E731
+        on = lambda c: bool(d(c)["gen"])                # noqa: E731
+        p.combo("Generator", d, "gen", lambda c: sg.ev_generators(c))
+        p.combo("Path", d, "path", [(k, t) for k, t, _ in sg.EV_PATHS], en=on)
+        p.combo("Edge", d, "edge", [(k, t) for k, t, _ in sg.EV_EDGES],
+                en=lambda c: on(c) and d(c)["path"] != "async")
+        for k in range(3):
+            p.combo(f"User {k + 1}", d, None, sg.ev_users(),
+                    get=lambda c, k=k: d(c)["users"][k],
+                    put=lambda c, v, k=k: d(c)["users"].__setitem__(k, v), en=on)
+        p.check("Interrupt at each event (not asynchronous)", d, "irq",
+                en=lambda c: on(c) and d(c)["path"] != "async")
+
+        def info(c):
+            rows = []
+            for ch in sg.ev_plan(c):
+                rows.append(f"{ch['n']}: {sg.ev_gen_text(ch['gen'])} &rarr; " +
+                            (", ".join(sg.ev_gen_text(u) for u in ch["users"]) or "-") +
+                            (f" ({ch['auto']})" if ch["auto"] else ""))
+            return ("Channels in use:<br>" + "<br>".join(rows)) if rows else \
+                "No channel in use. EXTINT lines are generators when their pin is an " \
+                "'Event input' or 'External interrupt'."
+        p.info(info)
+        return p
+
+    # ── RTC ──
+    def _page_rtc(self):
+        p = Page(self, "Real-time counter (RTC)", "rtc.c / rtc.h: counts the 32.768 kHz "
+                 "crystal (GCLK4, 1.024 kHz); runs in standby.")
+        d = lambda c: c["rtc"]                          # noqa: E731
+        on = lambda c: c["rtc"]["on"]                   # noqa: E731
+        p.check("Use the RTC", d, "on")
+        p.combo("Mode", d, "mode", [("clock", "Calendar (date and time, alarm)"),
+                                    ("count", "32-bit counter with compare")], en=on)
+        cnt = lambda c: on(c) and c["rtc"]["mode"] == "count"   # noqa: E731
+        p.combo("Prescaler", d, "presc", [(n, f"1.024 kHz / {n}") for n in sg.RTC_PRESC],
+                en=cnt)
+        p.spin("Compare value", d, "compare", 0, 2_000_000_000, en=cnt, group=True)
+        p.check("Clear the counter at the compare match", d, "clear", en=cnt)
+        p.combo("Alarm repeats", d, "mask", list(sg.RTC_MASKS),
+                en=lambda c: on(c) and c["rtc"]["mode"] == "clock")
+        p.check("Interrupt at the compare / alarm", d, "irq", en=on)
+        p.check("Interrupt at the overflow", d, "ovf_irq", en=on)
+        p.info(lambda c: "" if not on(c) else (
+            "rtc_set_time(), rtc_get_time(), rtc_set_alarm()." if c["rtc"]["mode"] == "clock"
+            else f"{sg.rtc_hz(c):g} counts per second; rtc_count(), rtc_set_compare().") +
+            " Events: RTC CMP / OVF / PER (Events page).")
+        return p
+
+    # ── I2S ──
+    def _page_i2s(self):
+        p = Page(self, "I2S", "i2s.c / i2s.h: give pins the I2S functions (SCK, FS, SD0 / "
+                 "SD1, MCK) in the pin menus. Two slots per frame (left / right).")
+        d = lambda c: c["i2s"]                          # noqa: E731
+        on = lambda c: sg.used(c, "i2s")                # noqa: E731
+        p.edit_combo("Sample rate", d, "rate", (8000, 16000, 22050, 32000, 44100, 48000),
+                     " Hz", en=on)
+        p.combo("Slot size", d, "slot", [(n, f"{n} bit") for n in sg.I2S_SLOTS], en=on)
+        p.combo("Data bits", d, "bits", [(n, f"{n} bit") for n in sg.I2S_DATAS], en=on)
+        p.combo("Format", d, "format", [("i2s", "I2S (one bit delay)"),
+                                        ("lj", "Left justified")], en=on)
+        p.check("Mono (the left slot is sent on both)", d, "mono", en=on)
+        for k in range(2):
+            p.combo(f"Serializer {k} (SD{k})", d, None, list(sg.I2S_MODES),
+                    get=lambda c, k=k: c["i2s"]["ser"][k],
+                    put=lambda c, v, k=k: c["i2s"]["ser"].__setitem__(k, v), en=on)
+
+        def info(c):
+            if not on(c):
+                return "Not used: no pin has an I2S function."
+            src, div, mckdiv, real = sg.i2s_clock(c)
+            return (f"GCLK5: {src.upper()} / {div}" +
+                    (f", SCK = MCK / {mckdiv + 1}" if mckdiv else "") +
+                    f": {real:.0f} Hz. i2s_writeN() / i2s_readN() per serializer N; DMA triggers I2S TX / RX.")
+        p.info(info)
+        return p
+
+    # ── NVM ──
+    def _page_nvm(self):
+        p = Page(self, "Memory (NVM)", "nvm.c / nvm.h: flash writes from the program, an "
+                 "EEPROM in the last rows of the flash, the chip's IDs and a CRC32.")
+        d = lambda c: c["nvm"]                          # noqa: E731
+        p.check("Flash: erase and write rows (nvm_erase_row(), nvm_write_page())", d, "flash")
+        p.combo("EEPROM emulation", d, "eeprom",
+                [(n, "Off" if n == 0 else f"{n} bytes") for n in sg.EEPROM_SIZES])
+        p.check("Chip IDs (nvm_serial_number(), nvm_device_id())", d, "id")
+        p.check("CRC32 of memory by the DSU (nvm_crc32())", d, "crc")
+        p.info(lambda c: "" if not c["nvm"]["eeprom"] else
+               f"EEPROM at 0x{sg.eeprom_start(c):05X}: eeprom_read(), eeprom_write(); a row "
+               "is erased before it is written (256 bytes).")
+        return p
+
     def _page_usb(self):
-        p = Page(self, "USB serial port", lambda c: (
-            "usb.c / usb.h: a serial port (CDC ACM) on the chip's native USB "
+        p = Page(self, "USB", lambda c: (
+            "usb.c / usb.h on the chip's native USB "
             f"({'the native USB port' if c['target'] == 'zero' else 'the USB connector'}, "
-            "PA24 / PA25). usb_write(), usb_read(), usb_connected(); the computer sees a COM "
-            "port, the baud rate does not matter. Needs the 48 MHz clock."))
+            "PA24 / PA25). As a device: a serial port (CDC ACM), usb_write(), usb_read(), "
+            "usb_connected(). As a host: one keyboard or mouse plugged in directly. "
+            "Needs the 48 MHz clock."))
         d = lambda c: c["usb"]                              # noqa: E731
-        p.check("Use the native USB as a serial port", d, "on")
+        p.check("Use the native USB", d, "on")
         on = lambda c: c["usb"]["on"]                       # noqa: E731
-        p.spin("Vendor ID", d, "vid", 0, 0xFFFF, hexa=True, en=on)
-        p.spin("Product ID", d, "pid", 0, 0xFFFF, hexa=True, en=on)
-        p.text("Manufacturer", d, "manufacturer", en=on, maxlen=40)
-        p.text("Product", d, "product", en=on, maxlen=40)
-        p.check("Serial number: the chip's ID", d, "serial", en=on,
+        p.combo("Mode", d, "mode", [("device", "Device: serial port (CDC)"),
+                                    ("host", "Host: one keyboard or mouse (HID boot)")], en=on)
+        dev = lambda c: on(c) and c["usb"].get("mode") != "host"   # noqa: E731
+        host = lambda c: on(c) and c["usb"].get("mode") == "host"  # noqa: E731
+        p.spin("Vendor ID", d, "vid", 0, 0xFFFF, hexa=True, en=dev)
+        p.spin("Product ID", d, "pid", 0, 0xFFFF, hexa=True, en=dev)
+        p.text("Manufacturer", d, "manufacturer", en=dev, maxlen=40)
+        p.text("Product", d, "product", en=dev, maxlen=40)
+        p.check("Serial number: the chip's ID", d, "serial", en=dev,
                 tip="The chip's 128 bit unique ID in hex as the USB serial number")
-        p.combo("Receive buffer", d, "rx_buf", [(n, f"{n} bytes") for n in sg.USB_BUFS], en=on)
-        p.check("printf() / scanf() through USB", d, "stdio", en=on)
-        p.check("1200 baud: reset to the bootloader", d, "touch", en=on,
+        p.combo("Receive buffer", d, "rx_buf", [(n, f"{n} bytes") for n in sg.USB_BUFS], en=dev)
+        p.check("printf() / scanf() through USB", d, "stdio", en=dev)
+        p.check("1200 baud: reset to the bootloader", d, "touch", en=dev,
                 tip="As the Arduino core: opening the port at 1200 baud and closing it starts "
                     "the bootloader, so an upload needs no press on RESET")
+        p.check("Host: keyboards", d, "host_kbd", en=host)
+        p.check("Host: mice", d, "host_mouse", en=host)
+        p.spin("Host: key presses kept", d, "key_buf", 2, 255, en=host)
         p.info(lambda c: "" if not on(c) else (
+            "Call usb_host_task() in the main loop (the generated main() does). "
+            "usb_host_device() says what is plugged in; usb_kbd_read() gives ASCII "
+            "(US layout), usb_kbd_read_key() modifiers and HID usage; usb_mouse_read() the "
+            "movement since the last call. Boot protocol only, no hub. The port has to put "
+            "out 5 V on VBUS for the device." if c["usb"].get("mode") == "host" else
             "0x2341 is Arduino's vendor ID with the board's product ID: the computer and the "
             "upload find the board as with an Arduino sketch. A product of your own needs IDs "
             "of its own." if c["usb"]["vid"] == 0x2341 else

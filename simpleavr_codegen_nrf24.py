@@ -6,9 +6,11 @@ and drives CE and CSN through GPIO outputs with labels; IRQ is an optional GPIO 
 Made: nrf24.c / nrf24.h.
 
 The generators call defaults(), used(cfg), check(gen, cfg), generate(gen, cfg, f_cpu)
-and add_to_main(text), as for simpleavr_codegen_ssd1306.
+as for simpleavr_codegen_ssd1306.
 """
 import simpleavr_codegen_ssd1306 as ssd
+
+KEY, HEADER, INIT, NAME = "nrf24", "nrf24.h", "nrf24_init();", "the radio"
 
 RATES = (("250k", "250 kbit/s (nRF24L01+ only, longest range)"), ("1M", "1 Mbit/s"),
          ("2M", "2 Mbit/s"))
@@ -312,31 +314,5 @@ def generate(gen, cfg, f_cpu):
            "        if (i < max)", "            b[i] = v;", "    }",
            f"    {csn}_high();" if csn else "", "    nrf24_write_reg(STATUS, RX_DR);",
            "    return len < max ? len : max;", "}", ""]
-    return {"nrf24.h": "\n".join(hh), "nrf24.c": "\n".join(_tidy(cc))}
+    return {"nrf24.h": "\n".join(hh), "nrf24.c": "\n".join(ssd.drvlib.tidy(cc))}
 
-
-def _tidy(lines):
-    """Drop the empty lines left inside function bodies by optional pin calls."""
-    out = []
-    depth = 0
-    for ln in lines:
-        if ln == "" and depth > 0:
-            continue
-        out.append(ln)
-        depth += ln.count("{") - ln.count("}")
-    return out
-
-
-def add_to_main(text):
-    """main.c that includes nrf24.h and calls nrf24_init() after system_init() (and after
-    ssd1306_init())."""
-    lines = text.split("\n")
-    last = max((i for i, ln in enumerate(lines) if ln.startswith('#include "')), default=-1)
-    if '#include "nrf24.h"' not in lines:
-        lines.insert(last + 1, '#include "nrf24.h"')
-    i = lines.index("    system_init();")
-    while lines[i + 1].strip().startswith("ssd1306_init();"):
-        i += 1
-    if not lines[i + 1].strip().startswith("nrf24_init();"):
-        lines.insert(i + 1, "    nrf24_init();                     /* the radio (nrf24.h) */")
-    return "\n".join(lines)

@@ -33,8 +33,7 @@ from simpleavr_codegen import (GEN_MARK, CONFIG_EXT, _ub, _head, _header,  # noq
                                config_path)
 from simpleavr_codegen import KIND_COLORS as _KC
 import simpleavr_codegen_dx_data as dd
-import simpleavr_codegen_nrf24 as nrf
-import simpleavr_codegen_ssd1306 as ssd
+import simpleavr_codegen_drivers as drv
 
 KIND_COLORS = dict(_KC, logic="#b39ddb", event="#ffab91")
 
@@ -750,8 +749,7 @@ def default_config(target="da28", flash=128, s=False):
         elif i.startswith("op"):
             cfg[i] = {"on": False, "mode": "follower", "pos": "inp", "gain": 3}
     set_clock(cfg)
-    cfg["ssd1306"] = ssd.defaults()
-    cfg["nrf24"] = nrf.defaults()
+    drv.add_defaults(cfg)
     return cfg
 
 
@@ -1049,10 +1047,8 @@ def used(cfg, per):
         return bool(cfg["nvm"]["on"])
     if per == "usb":
         return has(cfg, "usb") and bool(cfg["usb"]["on"])
-    if per == "ssd1306":
-        return ssd.used(cfg)
-    if per == "nrf24":
-        return nrf.used(cfg)
+    if per in drv.KEYS:
+        return drv.used(cfg, per)
     return False
 
 
@@ -1973,10 +1969,9 @@ def check(cfg, f_cpu=None):
     if func_pins(cfg, "vrefa") and not (used(cfg, "adc") and cfg["adc"]["ref"] == "vrefa") \
             and not (used(cfg, "dac") and cfg["dac"]["ref"] == "vrefa"):
         out.append(("warning", "VREFA is set, but neither the ADC nor the DAC uses it."))
-    out += ssd.check(sys.modules[__name__], cfg, f_cpu or cfg["system"]["f_cpu"],
+    out += drv.check(sys.modules[__name__], cfg, f_cpu or cfg["system"]["f_cpu"],
                      dd.DEVICES.get(device_of(cfg["target"], cfg.get("flash", 128)),
                                     (0, 0, 0))[1] * 1024)
-    out += nrf.check(sys.modules[__name__], cfg)
     return out
 
 
@@ -4352,12 +4347,8 @@ def generate(cfg, f_cpu=None, lang="c"):
             files[f"{m}.h"], files[f"{m}.c"] = g.twi(m)
         else:
             files[f"{m}.h"], files[f"{m}.c"] = getattr(g, m)()
-    files.update(ssd.generate(sys.modules[__name__], cfg, f_cpu or cfg["system"]["f_cpu"]))
-    files.update(nrf.generate(sys.modules[__name__], cfg, f_cpu or cfg["system"]["f_cpu"]))
+    files.update(drv.generate(sys.modules[__name__], cfg, f_cpu or cfg["system"]["f_cpu"]))
     if cfg["system"]["main"]:
         files["main.c"] = g.main(mods)
-        if "ssd1306.c" in files:
-            files["main.c"] = ssd.add_to_main(files["main.c"])
-        if "nrf24.c" in files:
-            files["main.c"] = nrf.add_to_main(files["main.c"])
+        files["main.c"] = drv.add_to_main(files["main.c"], files)
     return files

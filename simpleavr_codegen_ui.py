@@ -16,6 +16,10 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLa
 
 import simpleavr_codegen as cg
 import simpleavr_codegen_nrf24 as nrf
+import simpleavr_codegen_hd44780 as hd
+import simpleavr_codegen_ds18b20 as ds
+import simpleavr_codegen_rtc as rtc
+import simpleavr_codegen_w25q as w25
 import simpleavr_codegen_ssd1306 as ssd
 import simpleavr_ui as ui
 
@@ -914,7 +918,7 @@ PAGES = (("pin", "Pin", None), ("system", "System", "#a0a0a0"), ("fuses", "Fuses
          ("timer1", "Timer1", "timer"), ("timer2", "Timer2", "timer"),
          ("timer3", "Timer3", "timer"), ("timer4", "Timer4", "timer"),
          ("adc", "ADC", "analog"), ("comparator", "Comparator", "analog"),
-         ("usb", "USB", "usb"), ("ssd1306", "OLED", "#80cbc4"), ("nrf24", "nRF24L01", "#ce93d8"),
+         ("usb", "USB", "usb"), ("ssd1306", "OLED", "#80cbc4"), ("nrf24", "nRF24L01", "#ce93d8"), ("hd44780", "LCD", "#ffcc80"), ("ds18b20", "DS18B20", "#ef9a9a"), ("rtc_clock", "RTC", "#a5d6a7"), ("w25q", "SPI flash", "#b0bec5"),
          ("code", "Code preview", None))
 PB_PAGES = ("uart1", "spi1", "i2c1", "timer3", "timer4")      # only on the ATmega328PB
 
@@ -1253,6 +1257,114 @@ class CodeGenWindow(QWidget):
             w = getattr(self, f"_page_{key}")()
             self.pages[key] = w
             self.stack.addWidget(_wrap(w) if isinstance(w, Page) or key == "pin" else w)
+
+    def _bus_combo(self, p, d, key, kinds, on):
+        """The bus choice of a driver page: the first master of the kind, or a named one."""
+        cgm = self.cg
+        want = lambda c: [(i, t) for i, k, t in ssd.buses(cgm, c) if k in kinds]   # noqa: E731
+        p.combo("Bus", d, "bus", lambda c: [("", "The first " + "/".join(k.upper() for k in kinds) + " master")] +
+                want(c) + ([(c[key]["bus"], c[key]["bus"].upper() + " (not in use)")]
+                           if c[key]["bus"] and c[key]["bus"] not in [i for i, _ in want(c)] else []), en=on)
+
+    def _page_hd44780(self):
+        """The HD44780 character LCD driver: the same page for every target."""
+        intro = ("lcd.c / lcd.h: a driver for HD44780 character displays, either through a "
+                 "PCF8574 I2C backpack or on 4 data pins. For the parallel mode give pins the "
+                 "function 'GPIO output' with the labels below (R/W to GND). main.c calls "
+                 "lcd_init() after system_init().")
+        p = Page(self, "HD44780 character LCD", intro)
+        d = lambda c: c["hd44780"]                                          # noqa: E731
+        on = lambda c: c["hd44780"]["on"]                                   # noqa: E731
+        i2c = lambda c: on(c) and c["hd44780"]["mode"] == "i2c"             # noqa: E731
+        par = lambda c: on(c) and c["hd44780"]["mode"] == "parallel"        # noqa: E731
+        p.check("Make the LCD driver", d, "on")
+        p.combo("Connection", d, "mode", [("i2c", "I2C (PCF8574 backpack)"),
+                                          ("parallel", "4 bit, on GPIO pins")], en=on)
+        self._bus_combo(p, d, "hd44780", ("i2c",), i2c)
+        p.combo("Address (I2C)", d, "address", [(a, f"0x{a:02X}") for a in
+                                                list(range(0x20, 0x28)) + list(range(0x38, 0x40))], en=i2c)
+        p.combo("Size", d, "size", list(hd.SIZES), en=on)
+        p.check("5x10 dot font (16 x 1 displays)", d, "font", en=on)
+        p.check("Backlight on after init", d, "backlight", en=on)
+        for key, name, must in hd.PINS:
+            p.text("Label of " + name + ("" if must else " (empty: none)"), d, key, en=par, maxlen=24)
+
+        def info(c):
+            if not on(c):
+                return ""
+            t = ("lcd_puts() / lcd_putc() write text ('\\n' next line, '\\r' line start), "
+                 "lcd_goto(col, row) moves, lcd_print_int(), lcd_create_char() makes 8 own "
+                 "characters. ")
+            t += ("The PCF8574 pins: P0 RS, P1 RW, P2 E, P3 backlight, P4..P7 D4..D7." if c["hd44780"]["mode"] == "i2c"
+                  else "Timing is made with delays, so R/W must be tied to GND.")
+            if c["system"]["f_cpu"] and getattr(self.cg, "__name__", "").endswith("samd"):
+                t += " The 3.3 V pins need a 3.3 V display or a level shifter."
+            return t
+        p.info(info)
+        return p
+
+    def _page_ds18b20(self):
+        """The DS18B20 1-Wire temperature sensor driver: the same page for every target."""
+        intro = ("ds18b20.c / ds18b20.h: a driver for DS18B20 sensors on a 1-Wire line made by "
+                 "software on one pin. Give the pin the function 'GPIO input' with the label "
+                 "below (4.7 kOhm pull-up to VCC). main.c calls ds18b20_init() after system_init().")
+        p = Page(self, "DS18B20 temperature sensor", intro)
+        d = lambda c: c["ds18b20"]                                          # noqa: E731
+        on = lambda c: c["ds18b20"]["on"]                                   # noqa: E731
+        p.check("Make the DS18B20 driver", d, "on")
+        p.text("Label of the 1-Wire pin", d, "label", en=on, maxlen=24)
+        p.combo("Resolution", d, "res", [(9, "9 bit (0.5 C, 94 ms)"), (10, "10 bit (0.25 C, 188 ms)"),
+                                         (11, "11 bit (0.125 C, 375 ms)"), (12, "12 bit (0.0625 C, 750 ms)")], en=on)
+        p.info(lambda c: "" if not on(c) else
+               "ds18b20_measure(&t) starts, waits and reads one sensor (skip ROM); the value is "
+               "in 1/16 C, DS18B20_C10(t) gives 0.1 C and DS18B20_C100(t) 0.01 C. With several "
+               "sensors on the line ds18b20_search() lists the ROM codes, ds18b20_start(NULL), "
+               "ds18b20_done() and ds18b20_read(rom, &t) read each one. Interrupts are off for "
+               "each bit (about 70 us).")
+        return p
+
+    def _page_rtc_clock(self):
+        """The DS3231 / DS1307 real-time clock driver: the same page for every target."""
+        intro = ("rtc.c / rtc.h: a driver for the DS3231 and DS1307 real-time clocks on an I2C "
+                 "master of these settings (address 0x68). main.c calls rtc_init() after "
+                 "system_init().")
+        p = Page(self, "DS3231 / DS1307 real-time clock", intro)
+        d = lambda c: c["rtc_clock"]                                        # noqa: E731
+        on = lambda c: c["rtc_clock"]["on"]                                 # noqa: E731
+        p.check("Make the RTC driver", d, "on")
+        self._bus_combo(p, d, "rtc_clock", ("i2c",), on)
+        p.combo("Chip", d, "chip", list(rtc.CHIPS), en=on)
+        p.combo("Square wave output", d, "sqw", list(rtc.SQW), en=on)
+        p.check("24 hour mode", d, "h24", en=on)
+        p.info(lambda c: "" if not on(c) else
+               "rtc_get(&t) / rtc_set(&t) use struct rtc_time (year, month, day, hour, minute, "
+               "second); rtc_lost_power() tells that the time is not valid (oscillator stopped), "
+               "rtc_weekday() gives 0..6. " +
+               ("DS3231: rtc_temperature(), two daily alarms and the aging offset." if c["rtc_clock"]["chip"] == "ds3231"
+                else "DS1307: rtc_ram_read() / rtc_ram_write() for its 56 bytes of RAM (battery backed)."))
+        return p
+
+    def _page_w25q(self):
+        """The W25Qxx SPI flash driver: the same page for every target."""
+        intro = ("w25q.c / w25q.h: a driver for W25Qxx serial flash memories on an SPI master "
+                 "of these settings (SCK, MOSI, MISO). Give a pin the function 'GPIO output' "
+                 "with the label of CS. main.c calls w25q_init() after system_init().")
+        p = Page(self, "W25Qxx SPI flash", intro)
+        d = lambda c: c["w25q"]                                             # noqa: E731
+        on = lambda c: c["w25q"]["on"]                                      # noqa: E731
+        p.check("Make the W25Qxx driver", d, "on")
+        self._bus_combo(p, d, "w25q", ("spi",), on)
+        p.combo("Size", d, "size", list(w25.SIZES), en=on)
+        p.text("Label of CS", d, "cs", en=on, maxlen=24)
+        p.text("Label of WP (output, empty: not wired)", d, "wp", en=on, maxlen=24)
+        p.text("Label of HOLD / RESET (output, empty: not wired)", d, "hold", en=on, maxlen=24)
+        p.info(lambda c: "" if not on(c) else
+               "w25q_read() reads any length; w25q_write() programs across 256 byte pages "
+               "(the cells must be erased: bits only go from 1 to 0); w25q_erase_sector() "
+               "(4 KB), w25q_erase_block() (64 KB) and w25q_erase_chip() erase and wait. "
+               "w25q_sleep() / w25q_wake() save power; w25q_unique_id() reads the 64 bit ID. "
+               "Chips above 16 MB are put in the 4-byte address mode.")
+        return p
 
     def _page_nrf24(self):
         """The nRF24L01 radio driver: the same page for every target."""

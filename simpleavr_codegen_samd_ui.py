@@ -21,7 +21,7 @@ PAGES = (("pin", "Pin", None), ("system", "System", "#a0a0a0"),
          ("adc", "ADC", "analog"), ("dac", "DAC", "analog"), ("ac", "AC", "analog"),
          ("dma", "DMA", "#ffcc80"), ("evsys", "Events", "event"), ("rtc", "RTC", "clock"),
          ("i2s", "I2S", "audio"), ("nvm", "Memory", "#a0a0a0"), ("usb", "USB", "uart"),
-         ("ssd1306", "OLED", "#80cbc4"), ("nrf24", "nRF24L01", "#ce93d8"), ("code", "Code preview", None))
+         ("ssd1306", "OLED", "#80cbc4"), ("nrf24", "nRF24L01", "#ce93d8"), ("hd44780", "LCD", "#ffcc80"), ("ds18b20", "DS18B20", "#ef9a9a"), ("rtc_clock", "RTC", "#a5d6a7"), ("w25q", "SPI flash", "#b0bec5"), ("code", "Code preview", None))
 
 
 def func_color(fid):

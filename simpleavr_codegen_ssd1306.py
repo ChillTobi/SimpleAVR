@@ -10,9 +10,12 @@ The generators call:
     buses(gen, cfg)                 [(instance, 'i2c' / 'spi', text)] that can carry it
     check(gen, cfg, f_cpu, ram)     [(level, text)]
     generate(gen, cfg, f_cpu)       {file name: text}
-    add_to_main(text)               main.c that includes the driver and calls ssd1306_init()
 gen is the generator module (simpleavr_codegen, _mega, _dx or _samd).
 """
+
+import simpleavr_codegen_drvlib as drvlib
+
+KEY, HEADER, INIT, NAME = "ssd1306", "ssd1306.h", "ssd1306_init();", "the OLED"
 
 SIZES = (("128x64", "128 x 64 (0.96\" and 1.3\" modules)"), ("128x32", "128 x 32 (0.91\")"),
          ("96x16", "96 x 16"), ("72x40", "72 x 40 (0.42\")"), ("64x48", "64 x 48 (0.66\")"),
@@ -81,41 +84,8 @@ def buffer_bytes(cfg):
     return w * h // 8 if cfg["ssd1306"]["buffer"] else 0
 
 
-def _kind(gen):
-    n = gen.__name__.rsplit(".", 1)[-1]
-    return {"simpleavr_codegen": "classic", "simpleavr_codegen_mega": "mega",
-            "simpleavr_codegen_dx": "dx", "simpleavr_codegen_samd": "samd"}[n]
-
-
-def buses(gen, cfg):
-    """The bus masters of the settings: [(instance, 'i2c' / 'spi', text)]."""
-    k = _kind(gen)
-    out = []
-    if k == "classic":
-        for i in ("i2c", "i2c1"):
-            if i in gen.periphs(cfg) and gen.used(cfg, i) and cfg[i]["role"] == "master":
-                out.append((i, "i2c", f"{i.upper()} ({'USI' if gen.is_tiny(cfg) else 'TWI'})"))
-        for i in ("spi", "spi1"):
-            if i in gen.periphs(cfg) and gen.used(cfg, i) and cfg[i]["role"] == "master":
-                out.append((i, "spi", f"{i.upper()}" + (" (USI)" if gen.is_tiny(cfg) else "")))
-    elif k == "mega":
-        if gen.used(cfg, "twi"):
-            out.append(("twi", "i2c", "TWI (I2C)"))
-        if gen.used(cfg, "spi"):
-            out.append(("spi", "spi", "SPI"))
-    elif k == "dx":
-        for i in gen.TWIS:
-            if gen.has(cfg, i) and gen.used(cfg, i) and cfg[i].get("role", "host") == "host":
-                out.append((i, "i2c", f"{i.upper()} (I2C)"))
-        for i in gen.SPIS:
-            if gen.has(cfg, i) and gen.used(cfg, i) and cfg[i].get("role", "host") == "host":
-                out.append((i, "spi", i.upper()))
-    else:
-        if gen.used(cfg, "i2c") and cfg["i2c"].get("role", "master") == "master":
-            out.append(("i2c", "i2c", "I2C"))
-        if gen.used(cfg, "spi") and cfg["spi"].get("role", "master") == "master":
-            out.append(("spi", "spi", "SPI"))
-    return out
+_kind = drvlib.kind
+buses = drvlib.buses
 
 
 def bus(gen, cfg):
@@ -520,15 +490,3 @@ def generate(gen, cfg, f_cpu):
                "                }", "        }", "        x += 6 * scale;", "    }", "}"]
     cc.append("")
     return {"ssd1306.h": "\n".join(hh), "ssd1306.c": "\n".join(cc)}
-
-
-def add_to_main(text):
-    """main.c that includes ssd1306.h and calls ssd1306_init() after system_init()."""
-    lines = text.split("\n")
-    last = max((i for i, ln in enumerate(lines) if ln.startswith('#include "')), default=-1)
-    if '#include "ssd1306.h"' not in lines:
-        lines.insert(last + 1, '#include "ssd1306.h"')
-    i = lines.index("    system_init();")
-    if not lines[i + 1].strip().startswith("ssd1306_init();"):
-        lines.insert(i + 1, "    ssd1306_init();                   /* the OLED (ssd1306.h) */")
-    return "\n".join(lines)

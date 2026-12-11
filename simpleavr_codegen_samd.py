@@ -26,8 +26,7 @@ from simpleavr_codegen import (GEN_MARK, CONFIG_EXT, _ub, _head, _header,  # noq
                                fmt_hz, merge_user_code, is_generated, plan, write_files,
                                config_path)
 from simpleavr_codegen import KIND_COLORS as _KC
-import simpleavr_codegen_nrf24 as nrf
-import simpleavr_codegen_ssd1306 as ssd
+import simpleavr_codegen_drivers as drv
 
 KIND_COLORS = dict(_KC, event="#ffab91", audio="#b39ddb")
 
@@ -684,8 +683,7 @@ def default_config(target="mkrwifi1010"):
         cfg[t] = _timer_defaults(t)
     if target in BOARD_LED:                      # the LED
         pins[BOARD_LED[target]].update(func="gpio_out", label="LED")
-    cfg["ssd1306"] = ssd.defaults()
-    cfg["nrf24"] = nrf.defaults()
+    drv.add_defaults(cfg)
     return cfg
 
 
@@ -948,10 +946,8 @@ def used(cfg, per):
         return True
     if per == "usb":
         return bool(cfg["usb"]["on"])
-    if per == "ssd1306":
-        return ssd.used(cfg)
-    if per == "nrf24":
-        return nrf.used(cfg)
+    if per in drv.KEYS:
+        return drv.used(cfg, per)
     if per == "dma":
         return any(ch["on"] for ch in cfg["dma"]["ch"])
     if per == "evsys":
@@ -1524,8 +1520,7 @@ def check(cfg, f_cpu=None):
         out.append(("warning", "The internal OSC8M is about +-2 % off at room temperature; "
                                "high baud rates may fail."))
     out += _check_more(cfg, f)
-    out += ssd.check(sys.modules[__name__], cfg, f, DEVICES[device_of(cfg["target"])][3])
-    out += nrf.check(sys.modules[__name__], cfg)
+    out += drv.check(sys.modules[__name__], cfg, f, DEVICES[device_of(cfg["target"])][3])
     return out
 
 
@@ -5128,10 +5123,7 @@ def generate(cfg, f_cpu=None, lang="c"):
         files["main.c"] = g.main(mods)
     if header_style(cfg) == "dfp3":
         files = {n: to_dfp3(t) for n, t in files.items()}
-    files.update(ssd.generate(sys.modules[__name__], cfg, cpu_hz(cfg)))   # no registers
-    files.update(nrf.generate(sys.modules[__name__], cfg, cpu_hz(cfg)))
-    if "main.c" in files and "ssd1306.c" in files:
-        files["main.c"] = ssd.add_to_main(files["main.c"])
-    if "main.c" in files and "nrf24.c" in files:
-        files["main.c"] = nrf.add_to_main(files["main.c"])
+    files.update(drv.generate(sys.modules[__name__], cfg, cpu_hz(cfg)))
+    if "main.c" in files:
+        files["main.c"] = drv.add_to_main(files["main.c"], files)
     return files

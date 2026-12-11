@@ -69,6 +69,7 @@ import simpleavr_boot as bootmod
 import simpleavr_dragon as dragon
 import simpleavr_openocd as ocd
 import simpleavr_ftdidbg as fdbg
+import simpleavr_arduinoprog as apg
 from simpleavr_terminal import SerialTerminal
 
 APP_NAME = "SimpleAVR"
@@ -104,7 +105,8 @@ def _excepthook(etype, value, tb):
 # ── settings ─────────────────────────────────────────────────────────────────
 DEFAULTS = {
     "toolchain": "", "atprogram": "", "programmer": "", "serial": "", "interface": "",
-    "isp_khz": 0, "ftdi_serial": "", "target": "sim", "remote_host": "localhost", "remote_port": 4242,
+    "isp_khz": 0, "ftdi_serial": "", "arduinoprog_port": "",
+    "arduinoprog_board": "Arduino Uno", "target": "sim", "remote_host": "localhost", "remote_port": 4242,
     "remote_load": True, "stop_at_main": True, "editor": "code -g {file}:{line}",
     "recent": [], "last_project": "", "geometry": "", "state": "", "projects": {},
     "sim_adc": [0] * 16,
@@ -954,6 +956,9 @@ class MainWindow(QMainWindow):
         self.a_burn_boot = A("Burn bootloader", self.burn_bootloader, None, None,
                              "Write a bootloader (.hex) with the programmer and set the "
                              "boot fuses")
+        self.a_arduinoprog = A("Arduino as programmer", self.arduinoprog_dialog, None, None,
+                               "An Arduino Uno / Nano / Leonardo / Micro / Zero as ISP or UPDI "
+                               "programmer: wiring, port, install its firmware")
         self.a_dw_on = A("Enable debugWIRE", self.debugwire_enable, None, None,
                          "Program the DWEN fuse (ISP) for debugging with the AVR Dragon")
         self.a_dw_off = A("Disable debugWIRE", self.debugwire_disable, None, None,
@@ -1047,7 +1052,8 @@ class MainWindow(QMainWindow):
                          self.a_packs])
         menu("Build", [self.a_build, self.a_rebuild, self.a_clean])
         menu("Program", [self.a_program, self.a_erase, self.a_fuses, self.a_info, None,
-                         self.a_burn_boot, None, self.a_dw_on, self.a_dw_off])
+                         self.a_burn_boot, None, self.a_arduinoprog, None, self.a_dw_on,
+                         self.a_dw_off])
         menu("Debug", [self.a_debug, self.a_pause, self.a_stop, self.a_restart, None,
                        self.a_over, self.a_into, self.a_out, self.a_instr, self.a_cursor, None,
                        self.a_toggle_bp, self.a_clear_bps])
@@ -2421,10 +2427,15 @@ class MainWindow(QMainWindow):
         fk = fdbg.interface_for(dev) if dev is not None else ""
         if fk or b.get("kind") == "ftdidbg":
             c.addItem(f"FtdiDebugger ({(fk or 'not for this device').upper()})", "ftdidbg")
+        ak = apg.interface_for(dev) if dev is not None else ""
+        if ak or b.get("kind") == "arduinoprog":
+            ap_port = self.s.get("arduinoprog_port", "")
+            c.addItem(f"Arduino programmer ({(ak or 'not for this device').upper()}"
+                      + (f", {ap_port}" if ap_port else "") + ")", "arduinoprog")
         if b.get("kind") == "bootloader":
             c.setCurrentIndex(0)
-        elif b.get("kind") == "ftdidbg":
-            c.setCurrentIndex(c.findData("ftdidbg"))
+        elif b.get("kind") in ("ftdidbg", "arduinoprog"):
+            c.setCurrentIndex(c.findData(b["kind"]))
         else:
             tool = self.s.get("programmer") or self.project.tool_name()
             i = c.findData(tool) if tool else -1
@@ -2450,10 +2461,12 @@ class MainWindow(QMainWindow):
             self._fill_prog_combo()
             self._update_actions()
             return
-        if key == "ftdidbg":                        # SimpleAVR's own code, not atprogram
-            b["kind"] = "ftdidbg"
+        if key in ("ftdidbg", "arduinoprog"):       # SimpleAVR's own code, not atprogram
+            b["kind"] = key
             st["boot"] = b
             save_settings(self.s)
+            if key == "arduinoprog" and not self.s.get("arduinoprog_port"):
+                self.arduinoprog_dialog()
             self.statusBar().showMessage(f"Program with the {self.prog_combo.currentText()}",
                                          5000)
             self._fill_prog_combo()
@@ -2514,9 +2527,17 @@ class MainWindow(QMainWindow):
 
     # ── the FtdiDebugger as programmer ───────────────────────────────────
     def _ftdi(self):
-        """True when the project is programmed with the FtdiDebugger."""
-        return self.project is not None and \
-            (self._pstate().get("boot") or {}).get("kind") == "ftdidbg"
+        """True when the project is programmed with SimpleAVR's own programmer code: the
+        FtdiDebugger or an Arduino with the programmer firmware (see _prog_kind)."""
+        return self._prog_kind() in ("ftdidbg", "arduinoprog")
+
+    def _prog_kind(self):
+        if self.project is None:
+            return ""
+        return (self._pstate().get("boot") or {}).get("kind", "")
+
+    def _prog_name(self):
+        return "Arduino programmer" if self._prog_kind() == "arduinoprog" else "FtdiDebugger"
 
     def _ftdi_device(self):
         """(device, interface) when the FtdiDebugger can program the device, else None
@@ -2526,11 +2547,18 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, f"The device {self.project.device} is in no "
                                 "installed device pack.")
             return None
-        kind = fdbg.interface_for(dev)
+        arduino = self._prog_kind() == "arduinoprog"
+        kind = (apg if arduino else fdbg).interface_for(dev)
         if not kind:
-            QMessageBox.information(self, APP_NAME, fdbg.unsupported_text(dev))
+            QMessageBox.information(self, APP_NAME,
+                                    (apg if arduino else fdbg).unsupported_text(dev))
             return None
-        if kind == "updi" and self.scope_w is not None and self.scope_w.running:
+        if arduino and not self.s.get("arduinoprog_port"):
+            self.arduinoprog_dialog()
+            if not self.s.get("arduinoprog_port"):
+                return None
+        if not arduino and kind == "updi" and self.scope_w is not None and \
+                self.scope_w.running:
             self.scope_w.stop()                     # UPDI needs channel B
             self.log_prog.add("Scope stopped: UPDI uses channel B of the FtdiDebugger",
                               "warning")
@@ -2543,6 +2571,17 @@ class MainWindow(QMainWindow):
             return
         dev, kind = r
         serial = self.s.get("ftdi_serial", "")
+        if self._prog_kind() == "arduinoprog":
+            port = self.s.get("arduinoprog_port", "")
+            hz = int(self.s.get("isp_khz") or 0) * 1000 or None
+
+            def fn(log):
+                with apg.Session(dev, port, log, hz) as s:
+                    work(s, log)
+            self._term_release(port)
+            self._run_job(f"{label} (Arduino programmer on {port}, {kind.upper()})", fn,
+                          lambda ok: (self._term_resume(), done(ok) if done else None))
+            return
 
         def fn(log):
             with fdbg.Session(dev, serial, log) as s:
@@ -2701,6 +2740,41 @@ class MainWindow(QMainWindow):
                 job.done.emit(False, f"{type(e).__name__}: {e}")
         threading.Thread(target=work, daemon=True).start()
 
+    # ── an Arduino as programmer ─────────────────────────────────────────
+    def arduinoprog_dialog(self):
+        d = dialogs.ArduinoProgDialog(self.s, self._arduinoprog_install,
+                                      self._arduinoprog_test, self)
+        d.exec_()
+        save_settings(self.s)
+        self._fill_prog_combo()
+        self._update_actions()
+
+    def _arduinoprog_install(self, board, port):
+        if not port:
+            QMessageBox.information(self, APP_NAME, "Choose the board's serial port.")
+            return
+        b = apg.board(board)
+        dev = self.devdb.get(b[1]) if b else None
+        if dev is None:
+            QMessageBox.warning(self, APP_NAME, f"The firmware upload needs the {b[1]} from "
+                                "its device pack (Project > Device packs).")
+            return
+        self._term_release(port)
+        self._run_job(f"Install the programmer firmware on the {board} ({port})",
+                      lambda log: apg.install_firmware(board, port, dev, log),
+                      lambda ok: self._term_resume())
+
+    def _arduinoprog_test(self, port):
+        if not port:
+            QMessageBox.information(self, APP_NAME, "Choose the board's serial port.")
+            return
+
+        def fn(log):
+            link = apg.Link(port, log).open()
+            link.close()
+        self._term_release(port)
+        self._run_job(f"Arduino programmer on {port}", fn, lambda ok: self._term_resume())
+
     # ── serial terminal ──────────────────────────────────────────────────
     def serial_terminal(self):
         if getattr(self, "serial_term", None) is None:
@@ -2800,7 +2874,7 @@ class MainWindow(QMainWindow):
                                 QMessageBox.No) != QMessageBox.Yes:
             return
         if self._ftdi():
-            if self.project.arm:
+            if self.project.arm and self._prog_kind() == "ftdidbg":
                 QMessageBox.information(self, "Erase chip", "SAM: Program erases what it "
                                         "writes; a chip erase through OpenOCD is not offered "
                                         "here.")
@@ -2828,7 +2902,7 @@ class MainWindow(QMainWindow):
                           lambda ok: self._term_resume())
             return
         if self._ftdi():
-            if dev is not None and dev.is_arm:
+            if dev is not None and dev.is_arm and self._prog_kind() == "ftdidbg":
                 QMessageBox.information(self, APP_NAME, "SAM through the FtdiDebugger: "
                                         "OpenOCD reports the device when you program or "
                                         "debug.")

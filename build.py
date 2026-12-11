@@ -39,16 +39,17 @@ PACKAGES = {
     "numpy>=1.26": ("numpy", "FtdiDebugger scope / logic analyzer"),
     "scipy>=1.11": ("scipy", "SimpleLog's scope screen (its filters)"),
     "ftd2xx>=1.3": ("ftd2xx", "FtdiDebugger through FTDI's D2XX driver"),
-    "pymcuprog>=3.17": ("pymcuprog", "UPDI programming with the FtdiDebugger"),
+    "pymcuprog>=3.17": ("pymcuprog", "UPDI programming with the FtdiDebugger or an Arduino"),
 }
-OPTIONAL = {"clangd", "ftd2xx", "pymcuprog"}
+OPTIONAL = {"clangd", "ftd2xx"}
 REQUIREMENTS = list(PACKAGES)
 # the scope screen comes from SimpleLog (a sibling folder); modules imported on demand
 SIMPLELOG = ROOT.parent / "SimpleLog"
 HIDDEN = ["simpleavr_scope", "simpleavr_ftdisim", "simpleavr_codegen_ui", "simpleavr_codegen",
           "simpleavr_codegen_samd", "simpleavr_codegen_samd_ui", "simpleavr_codegen_dx",
           "simpleavr_codegen_dx_data", "simpleavr_codegen_dx_ui", "simpleavr_codegen_mega",
-          "simpleavr_codegen_mega_data", "simpleavr_codegen_mega_ui", "SimpleLog", "ftd2xx", "pymcuprog"]
+          "simpleavr_codegen_mega_data", "simpleavr_codegen_mega_ui", "simpleavr_arduinoprog",
+          "SimpleLog", "ftd2xx", "pymcuprog"]
 COPY_METADATA = ["qt-modern-style"]
 
 
@@ -106,6 +107,8 @@ def build_exe(os_name):
     cmd = [str(py), "-m", "PyInstaller", "--onefile", "--noconsole", "--name", "SimpleAVR",
            "--add-data", f"{ICONS}{sep}icons", "--icon", str(ICONS / "simpleavr.ico"), str(ENTRY)]
     check_requirements(os_name)
+    for fw in sorted((ROOT / "firmware" / "arduinoprog").glob("arduinoprog_*.*")):
+        cmd[-1:-1] = ["--add-data", f"{fw}{sep}firmware/arduinoprog"]
     if SIMPLELOG.is_dir():
         cmd += ["--paths", str(SIMPLELOG)]
     else:

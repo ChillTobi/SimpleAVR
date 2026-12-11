@@ -41,7 +41,7 @@ PACKAGES = {
     "ftd2xx>=1.3": ("ftd2xx", "FtdiDebugger through FTDI's D2XX driver"),
     "pymcuprog>=3.17": ("pymcuprog", "UPDI programming with the FtdiDebugger or an Arduino"),
 }
-OPTIONAL = {"clangd", "ftd2xx", "pymcuprog"}
+OPTIONAL = {"clangd", "ftd2xx"}
 REQUIREMENTS = list(PACKAGES)
 # the scope screen comes from SimpleLog (a sibling folder); modules imported on demand
 SIMPLELOG = ROOT.parent / "SimpleLog"

@@ -23,7 +23,7 @@ PAGES = ((("pin", "Pin", None), ("system", "System", "#a0a0a0"), ("fuses", "Fuse
          (("spi", "SPI", "spi"), ("twi", "TWI (I2C)", "i2c")) +
          tuple((f"timer{n}", f"Timer{n}", "timer") for n in range(6)) +
          (("adc", "ADC", "analog"), ("ac", "Comparator", "analog"),
-          ("xmem", "External memory", "xmem"), ("ssd1306", "OLED", "#80cbc4"),
+          ("xmem", "External memory", "xmem"), ("ssd1306", "OLED", "#80cbc4"), ("nrf24", "nRF24L01", "#ce93d8"),
           ("code", "Code preview", None)))
 
 # texts of the one-bit fuses (programmed = checked)

@@ -47,6 +47,7 @@ REQUIREMENTS = list(PACKAGES)
 SIMPLELOG = ROOT.parent / "SimpleLog"
 HIDDEN = ["simpleavr_scope", "simpleavr_ftdisim", "simpleavr_codegen_ui", "simpleavr_codegen",
           "simpleavr_codegen_samd", "simpleavr_codegen_samd_ui", "simpleavr_codegen_ssd1306",
+          "simpleavr_codegen_nrf24",
           "simpleavr_codegen_dx",
           "simpleavr_codegen_dx_data", "simpleavr_codegen_dx_ui", "simpleavr_codegen_mega",
           "simpleavr_codegen_mega_data", "simpleavr_codegen_mega_ui", "simpleavr_arduinoprog",

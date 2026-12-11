@@ -36,6 +36,7 @@ from simpleavr_codegen import (GEN_MARK, CONFIG_EXT, _ub, _head, _header,  # noq
                                config_path)
 from simpleavr_codegen import KIND_COLORS as _KC
 import simpleavr_codegen_mega_data as md
+import simpleavr_codegen_nrf24 as nrf
 import simpleavr_codegen_ssd1306 as ssd
 
 KIND_COLORS = dict(_KC, jtag="#bcaaa4", xmem="#b39ddb")
@@ -962,6 +963,7 @@ def default_config(target="atmega1284p.dip40"):
     set_clock(cfg)
     cfg["system"]["f_cpu"] = clock_hz(cfg)
     cfg["ssd1306"] = ssd.defaults()
+    cfg["nrf24"] = nrf.defaults()
     return cfg
 
 
@@ -1075,6 +1077,8 @@ def used(cfg, per):
         return bool(cfg["ac"]["on"])
     if per == "ssd1306":
         return ssd.used(cfg)
+    if per == "nrf24":
+        return nrf.used(cfg)
     return False
 
 
@@ -1743,6 +1747,7 @@ def check(cfg, f_cpu=None):
             dict(wdt_periods(cfg)):
         err("Watchdog: the time-out is not possible.")
     out += ssd.check(sys.modules[__name__], cfg, f_cpu or clock_hz(cfg), _dev(cfg)["sram"])
+    out += nrf.check(sys.modules[__name__], cfg)
     return out
 
 
@@ -2717,8 +2722,11 @@ def generate(cfg, f_cpu=None, lang="c"):
         else:
             files[f"{m}.h"], files[f"{m}.c"] = getattr(g, m)()
     files.update(ssd.generate(sys.modules[__name__], cfg, f_cpu or clock_hz(cfg)))
+    files.update(nrf.generate(sys.modules[__name__], cfg, f_cpu or clock_hz(cfg)))
     if cfg["system"]["main"]:
         files["main.c"] = g.main(mods)
         if "ssd1306.c" in files:
             files["main.c"] = ssd.add_to_main(files["main.c"])
+        if "nrf24.c" in files:
+            files["main.c"] = nrf.add_to_main(files["main.c"])
     return files

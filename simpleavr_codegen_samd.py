@@ -26,6 +26,7 @@ from simpleavr_codegen import (GEN_MARK, CONFIG_EXT, _ub, _head, _header,  # noq
                                fmt_hz, merge_user_code, is_generated, plan, write_files,
                                config_path)
 from simpleavr_codegen import KIND_COLORS as _KC
+import simpleavr_codegen_nrf24 as nrf
 import simpleavr_codegen_ssd1306 as ssd
 
 KIND_COLORS = dict(_KC, event="#ffab91", audio="#b39ddb")
@@ -684,6 +685,7 @@ def default_config(target="mkrwifi1010"):
     if target in BOARD_LED:                      # the LED
         pins[BOARD_LED[target]].update(func="gpio_out", label="LED")
     cfg["ssd1306"] = ssd.defaults()
+    cfg["nrf24"] = nrf.defaults()
     return cfg
 
 
@@ -948,6 +950,8 @@ def used(cfg, per):
         return bool(cfg["usb"]["on"])
     if per == "ssd1306":
         return ssd.used(cfg)
+    if per == "nrf24":
+        return nrf.used(cfg)
     if per == "dma":
         return any(ch["on"] for ch in cfg["dma"]["ch"])
     if per == "evsys":
@@ -1521,6 +1525,7 @@ def check(cfg, f_cpu=None):
                                "high baud rates may fail."))
     out += _check_more(cfg, f)
     out += ssd.check(sys.modules[__name__], cfg, f, DEVICES[device_of(cfg["target"])][3])
+    out += nrf.check(sys.modules[__name__], cfg)
     return out
 
 
@@ -5124,6 +5129,9 @@ def generate(cfg, f_cpu=None, lang="c"):
     if header_style(cfg) == "dfp3":
         files = {n: to_dfp3(t) for n, t in files.items()}
     files.update(ssd.generate(sys.modules[__name__], cfg, cpu_hz(cfg)))   # no registers
+    files.update(nrf.generate(sys.modules[__name__], cfg, cpu_hz(cfg)))
     if "main.c" in files and "ssd1306.c" in files:
         files["main.c"] = ssd.add_to_main(files["main.c"])
+    if "main.c" in files and "nrf24.c" in files:
+        files["main.c"] = nrf.add_to_main(files["main.c"])
     return files

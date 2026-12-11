@@ -15,6 +15,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLa
                              QSizePolicy)
 
 import simpleavr_codegen as cg
+import simpleavr_codegen_nrf24 as nrf
 import simpleavr_codegen_ssd1306 as ssd
 import simpleavr_ui as ui
 
@@ -913,7 +914,7 @@ PAGES = (("pin", "Pin", None), ("system", "System", "#a0a0a0"), ("fuses", "Fuses
          ("timer1", "Timer1", "timer"), ("timer2", "Timer2", "timer"),
          ("timer3", "Timer3", "timer"), ("timer4", "Timer4", "timer"),
          ("adc", "ADC", "analog"), ("comparator", "Comparator", "analog"),
-         ("usb", "USB", "usb"), ("ssd1306", "OLED", "#80cbc4"),
+         ("usb", "USB", "usb"), ("ssd1306", "OLED", "#80cbc4"), ("nrf24", "nRF24L01", "#ce93d8"),
          ("code", "Code preview", None))
 PB_PAGES = ("uart1", "spi1", "i2c1", "timer3", "timer4")      # only on the ATmega328PB
 
@@ -1252,6 +1253,58 @@ class CodeGenWindow(QWidget):
             w = getattr(self, f"_page_{key}")()
             self.pages[key] = w
             self.stack.addWidget(_wrap(w) if isinstance(w, Page) or key == "pin" else w)
+
+    def _page_nrf24(self):
+        """The nRF24L01 radio driver: the same page for every target."""
+        cgm = self.cg
+        intro = ("nrf24.c / nrf24.h: a driver for the nRF24L01 / nRF24L01+ 2.4 GHz radio on "
+                 "an SPI master of these settings (SCK, MOSI, MISO). Give two pins the "
+                 "function 'GPIO output' with the labels of CE and CSN; IRQ (a 'GPIO input') "
+                 "is optional. main.c calls nrf24_init() after system_init().")
+        p = Page(self, "nRF24L01 radio", intro)
+        d = lambda c: c["nrf24"]                                            # noqa: E731
+        on = lambda c: c["nrf24"]["on"]                                     # noqa: E731
+        ack = lambda c: on(c) and c["nrf24"]["autoack"]                     # noqa: E731
+        fixed = lambda c: on(c) and not c["nrf24"]["dynamic"]               # noqa: E731
+        p.check("Make the nRF24L01 driver", d, "on")
+        p.combo("SPI", d, "bus", lambda c: [("", "The first SPI master")] +
+                [(i, t) for i, _, t in nrf.buses(cgm, c)] +
+                ([(c["nrf24"]["bus"], c["nrf24"]["bus"].upper() + " (not in use)")]
+                 if c["nrf24"]["bus"] and c["nrf24"]["bus"] not in
+                 [i for i, _, _ in nrf.buses(cgm, c)] else []), en=on)
+        p.spin("Channel (2400 + channel MHz)", d, "channel", 0, 125, en=on)
+        p.combo("Data rate", d, "rate", list(nrf.RATES), en=on)
+        p.combo("Output power", d, "power", list(nrf.POWERS), en=on)
+        p.combo("Address width", d, "aw", [(3, "3 bytes"), (4, "4 bytes"), (5, "5 bytes")],
+                en=on)
+        p.text("TX address (hex, as written)", d, "tx_addr", en=on, maxlen=12)
+        p.text("RX address, pipe 1 (hex)", d, "rx_addr", en=on, maxlen=12)
+        p.check("Auto acknowledge and retries", d, "autoack", en=on)
+        p.spin("Retries", d, "retries", 0, 15, en=ack)
+        p.combo("Retry delay", d, "retry_delay", [(v, f"{v} us") for v in nrf.RETRY_DELAYS],
+                en=ack)
+        p.combo("CRC", d, "crc", [(1, "1 byte"), (2, "2 bytes")], en=on)
+        p.check("Dynamic packet length (1..32 bytes)", d, "dynamic", en=on)
+        p.spin("Packet length (fixed)", d, "payload", 1, 32, en=fixed)
+        p.text("Label of CE", d, "ce", en=on, maxlen=24)
+        p.text("Label of CSN", d, "csn", en=on, maxlen=24)
+        p.text("Label of IRQ (input, empty: none)", d, "irq", en=on, maxlen=24)
+
+        def info(c):
+            if not on(c):
+                return ""
+            b = nrf.bus(cgm, c)
+            t = ("No SPI master yet: give the SPI its pins." if b is None else
+                 f"On {b.upper()}.") + " nrf24_send() sends one packet to the TX address and " \
+                "waits for the acknowledge; nrf24_listen() receives on the RX address (pipe " \
+                "1) and the TX address (pipe 0); nrf24_available() / nrf24_read() take the " \
+                "packets. The other radio needs the same channel, rate, CRC, address width " \
+                "and length mode, its TX and RX addresses the other way round."
+            if getattr(self, "lang", None) and self.lang() == "asm":
+                t += " Assembler projects do not get the driver (C only)."
+            return t
+        p.info(info)
+        return p
 
     def _page_ssd1306(self):
         """The SSD1306 OLED driver: the same page for every target."""

@@ -18,6 +18,7 @@ import os
 import re
 import sys
 
+import simpleavr_codegen_nrf24 as nrf
 import simpleavr_codegen_ssd1306 as ssd
 
 DEVICE = "ATmega328P"
@@ -1012,6 +1013,7 @@ def default_config(target="nano"):
         cfg["uart"].update(rx_buf=16, tx_buf=16, baud=9600)    # 0.2 % off at 1 MHz
         cfg["i2c"]["buf"] = 8
     cfg["ssd1306"] = ssd.defaults()
+    cfg["nrf24"] = nrf.defaults()
     return cfg
 
 
@@ -1140,6 +1142,8 @@ def used(cfg, periph):
         return family(cfg) == "u4" and bool(cfg["usb"]["enabled"])
     if periph == "ssd1306":
         return ssd.used(cfg)
+    if periph == "nrf24":
+        return nrf.used(cfg)
     return False
 
 
@@ -1984,6 +1988,7 @@ def check(cfg, f_cpu):
         elif c["capture"] and not used(cfg, "timer1"):
             out.append(("warning", "Comparator: the capture needs Timer1, which is off."))
     out += ssd.check(sys.modules[__name__], cfg, f_cpu, DEVICES[device_of(tg)][3])
+    out += nrf.check(sys.modules[__name__], cfg)
     return out
 
 
@@ -4119,10 +4124,13 @@ def generate(cfg, f_cpu, lang="c"):
     for m in mods:
         files[f"{m}.h"], files[f"{m}.c"] = getattr(g, m)()
     files.update(ssd.generate(sys.modules[__name__], cfg, f_cpu))
+    files.update(nrf.generate(sys.modules[__name__], cfg, f_cpu))
     if cfg["system"]["main"]:
         files["main.c"] = g.main(mods)
         if "ssd1306.c" in files:
             files["main.c"] = ssd.add_to_main(files["main.c"])
+        if "nrf24.c" in files:
+            files["main.c"] = nrf.add_to_main(files["main.c"])
     return files
 
 

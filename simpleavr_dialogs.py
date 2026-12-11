@@ -974,3 +974,69 @@ class PackDialog(QDialog):
         self.changed = True
         self._fill()
         self.status.setText(f"Installed into {dest}")
+
+
+class ArduinoProgDialog(QDialog):
+    """An Arduino board as ISP / UPDI programmer: its port, its type, the wiring, and
+    putting SimpleAVR's programmer firmware on it. install(board, port) and
+    test(port) are the main window's jobs (they run in a thread and log)."""
+
+    def __init__(self, settings, install, test, parent=None):
+        import simpleavr_arduinoprog as apg
+        from PyQt5.QtWidgets import QPushButton
+        super().__init__(parent)
+        self.setWindowTitle("Arduino as programmer")
+        self.s = settings
+        v = QVBoxLayout(self)
+        intro = QLabel("An Arduino Uno, Nano, Leonardo, Micro or Zero with SimpleAVR's "
+                       "programmer firmware programs AVRs through ISP (classic ATmega / "
+                       "ATtiny) or UPDI (tinyAVR 0/1/2, megaAVR 0, AVR Dx / Ex). Choose it "
+                       "with 'Arduino programmer' in the toolbar's Program with list.")
+        intro.setWordWrap(True)
+        v.addWidget(intro)
+        f = QFormLayout()
+        self.board = QComboBox()
+        for b in apg.BOARDS:
+            self.board.addItem(b[0], b[0])
+        i = self.board.findData(settings.get("arduinoprog_board", ""))
+        self.board.setCurrentIndex(max(0, i))
+        self.port = QComboBox()
+        self.port.setEditable(True)
+        for dev, desc in bootmod.list_ports():
+            self.port.addItem(dev, dev)
+            self.port.setItemData(self.port.count() - 1, desc, Qt.ToolTipRole)
+        self.port.setEditText(settings.get("arduinoprog_port", ""))
+        self.port.lineEdit().setPlaceholderText("COM3, /dev/ttyACM0, ...")
+        f.addRow("Board", self.board)
+        f.addRow("Serial port", self.port)
+        v.addLayout(f)
+        wiring = QLabel(apg.WIRING)
+        wiring.setWordWrap(True)
+        v.addWidget(wiring)
+        note = QLabel("Install firmware writes the programmer through the board's own "
+                      "bootloader (the Zero: its native USB port and Arduino's bossac). The "
+                      "Leonardo / Micro: if the upload does not find the bootloader, press "
+                      "RESET on the board and try again.")
+        note.setWordWrap(True)
+        v.addWidget(note)
+        self.b_install = QPushButton("Install firmware")
+        self.b_test = QPushButton("Test connection")
+        close = QPushButton("Close")
+        self.b_install.clicked.connect(lambda: (self._save(),
+                                                install(self.board.currentData(),
+                                                        self._port())))
+        self.b_test.clicked.connect(lambda: (self._save(), test(self._port())))
+        close.clicked.connect(self.accept)
+        v.addLayout(button_row(self.b_install, self.b_test, close))
+        self.resize(560, self.sizeHint().height())
+
+    def _port(self):
+        return self.port.currentText().strip()
+
+    def _save(self):
+        self.s["arduinoprog_port"] = self._port()
+        self.s["arduinoprog_board"] = self.board.currentData()
+
+    def accept(self):
+        self._save()
+        super().accept()

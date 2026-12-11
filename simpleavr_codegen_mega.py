@@ -28,6 +28,7 @@ simpleavr_codegen_ui works with this module. Code between /* USER CODE BEGIN x *
 
 import json
 import re
+import sys
 
 # shared with the AVR code generator
 from simpleavr_codegen import (GEN_MARK, CONFIG_EXT, _ub, _head, _header,  # noqa: F401
@@ -35,6 +36,7 @@ from simpleavr_codegen import (GEN_MARK, CONFIG_EXT, _ub, _head, _header,  # noq
                                config_path)
 from simpleavr_codegen import KIND_COLORS as _KC
 import simpleavr_codegen_mega_data as md
+import simpleavr_codegen_ssd1306 as ssd
 
 KIND_COLORS = dict(_KC, jtag="#bcaaa4", xmem="#b39ddb")
 ARCH = "avr"
@@ -959,6 +961,7 @@ def default_config(target="atmega1284p.dip40"):
         cfg["pins"][rp]["func"] = "reset"
     set_clock(cfg)
     cfg["system"]["f_cpu"] = clock_hz(cfg)
+    cfg["ssd1306"] = ssd.defaults()
     return cfg
 
 
@@ -1070,6 +1073,8 @@ def used(cfg, per):
         return bool(cfg["xmem"]["on"])
     if per == "ac":
         return bool(cfg["ac"]["on"])
+    if per == "ssd1306":
+        return ssd.used(cfg)
     return False
 
 
@@ -1737,6 +1742,7 @@ def check(cfg, f_cpu=None):
     if cfg["system"]["wdt"] != "off" and cfg["system"]["wdt_period"] not in \
             dict(wdt_periods(cfg)):
         err("Watchdog: the time-out is not possible.")
+    out += ssd.check(sys.modules[__name__], cfg, f_cpu or clock_hz(cfg), _dev(cfg)["sram"])
     return out
 
 
@@ -2710,6 +2716,9 @@ def generate(cfg, f_cpu=None, lang="c"):
             files[f"{m}.h"], files[f"{m}.c"] = g.usart(m)
         else:
             files[f"{m}.h"], files[f"{m}.c"] = getattr(g, m)()
+    files.update(ssd.generate(sys.modules[__name__], cfg, f_cpu or clock_hz(cfg)))
     if cfg["system"]["main"]:
         files["main.c"] = g.main(mods)
+        if "ssd1306.c" in files:
+            files["main.c"] = ssd.add_to_main(files["main.c"])
     return files

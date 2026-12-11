@@ -27,7 +27,7 @@ PAGES = ((("pin", "Pin", None), ("system", "System", "#a0a0a0")) +
          tuple((i, i.upper(), "logic") for i in dx.LUTS) +
          (("evsys", "Events", "event"), ("rtc", "RTC", "clock"), ("usb", "USB", "usb"),
           ("nvm", "EEPROM", "#a0a0a0"), ("safety", "Safety", "#a0a0a0"),
-          ("code", "Code preview", None)))
+          ("ssd1306", "OLED", "#80cbc4"), ("code", "Code preview", None)))
 
 
 def func_color(fid):

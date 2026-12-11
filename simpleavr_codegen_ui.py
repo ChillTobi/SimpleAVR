@@ -15,6 +15,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLa
                              QSizePolicy)
 
 import simpleavr_codegen as cg
+import simpleavr_codegen_ssd1306 as ssd
 import simpleavr_ui as ui
 
 FIELD_W = 200           # every field of a page has this width (dialog style)
@@ -912,7 +913,8 @@ PAGES = (("pin", "Pin", None), ("system", "System", "#a0a0a0"), ("fuses", "Fuses
          ("timer1", "Timer1", "timer"), ("timer2", "Timer2", "timer"),
          ("timer3", "Timer3", "timer"), ("timer4", "Timer4", "timer"),
          ("adc", "ADC", "analog"), ("comparator", "Comparator", "analog"),
-         ("usb", "USB", "usb"), ("code", "Code preview", None))
+         ("usb", "USB", "usb"), ("ssd1306", "OLED", "#80cbc4"),
+         ("code", "Code preview", None))
 PB_PAGES = ("uart1", "spi1", "i2c1", "timer3", "timer4")      # only on the ATmega328PB
 
 
@@ -1250,6 +1252,60 @@ class CodeGenWindow(QWidget):
             w = getattr(self, f"_page_{key}")()
             self.pages[key] = w
             self.stack.addWidget(_wrap(w) if isinstance(w, Page) or key == "pin" else w)
+
+    def _page_ssd1306(self):
+        """The SSD1306 OLED driver: the same page for every target."""
+        cgm = self.cg
+
+        def intro(c):
+            return ("ssd1306.c / ssd1306.h: a driver for SSD1306 OLED displays on " +
+                    ssd._bus_text(cgm) + " that these settings already make. For SPI give a "
+                    "pin the function 'GPIO output' with the label of D/C (and CS, RES if the "
+                    "display has them). main.c calls ssd1306_init() after system_init().")
+        p = Page(self, "SSD1306 OLED display", intro)
+        d = lambda c: c["ssd1306"]                                          # noqa: E731
+        on = lambda c: c["ssd1306"]["on"]                                   # noqa: E731
+        spi = lambda c: on(c) and (ssd.bus(cgm, c) or ("", ""))[1] == "spi"  # noqa: E731
+        i2c = lambda c: on(c) and (ssd.bus(cgm, c) or ("", "i2c"))[1] == "i2c"  # noqa: E731
+        p.check("Make the SSD1306 driver", d, "on")
+        p.combo("Bus", d, "bus", lambda c: [("", "The first I2C / SPI master")] +
+                [(i, t) for i, _, t in ssd.buses(cgm, c)] +
+                ([(c["ssd1306"]["bus"], c["ssd1306"]["bus"].upper() + " (not in use)")]
+                 if c["ssd1306"]["bus"] and c["ssd1306"]["bus"] not in
+                 [i for i, _, _ in ssd.buses(cgm, c)] else []), en=on)
+        p.combo("Address (I2C)", d, "address", [(0x3C, "0x3C (8 bit 0x78)"),
+                                                (0x3D, "0x3D (8 bit 0x7A)")], en=i2c)
+        p.combo("Size", d, "size", list(ssd.SIZES), en=on)
+        p.spin("Column offset (-1: as the size)", d, "offset", -1, 127, en=on)
+        p.check("Frame buffer in RAM (graphics; width x height / 8 bytes)", d, "buffer", en=on)
+        p.combo("Supply of the panel", d, "vcc", [("internal", "Internal charge pump"),
+                                                  ("external", "External VCC (7..15 V)")],
+                en=on)
+        p.spin("Contrast", d, "contrast", 0, 255, en=on)
+        p.check("Turned by 180 degrees", d, "flip", en=on)
+        p.text("Label of D/C (SPI)", d, "dc", en=spi, maxlen=24)
+        p.text("Label of CS (SPI, empty: none)", d, "cs", en=spi, maxlen=24)
+        p.text("Label of RES (empty: none)", d, "res", en=on, maxlen=24)
+
+        def info(c):
+            if not on(c):
+                return ""
+            t = []
+            b = ssd.bus(cgm, c)
+            if b is None:
+                t.append("No bus yet: give the I2C or SPI its pins.")
+            else:
+                t.append(f"On {b[0].upper()} ({'I2C' if b[1] == 'i2c' else 'SPI'}).")
+            w, h = ssd.size(c)
+            nb = ssd.buffer_bytes(c)
+            t.append(f"{w} x {h} pixels, text {w // 6} x {h // 8} characters" +
+                     (f", buffer {nb} bytes of RAM: draw, then ssd1306_update()." if nb else
+                      ": text goes straight to the display, no graphics."))
+            if getattr(self, "lang", None) and self.lang() == "asm":
+                t.append("Assembler projects do not get the driver (C only).")
+            return " ".join(t)
+        p.info(info)
+        return p
 
     def _page_pin(self):
         w = QWidget()

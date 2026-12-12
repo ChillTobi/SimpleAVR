@@ -48,7 +48,7 @@ SIMPLELOG = ROOT.parent / "SimpleLog"
 HIDDEN = ["simpleavr_scope", "simpleavr_ftdisim", "simpleavr_codegen_ui", "simpleavr_codegen",
           "simpleavr_codegen_samd", "simpleavr_codegen_samd_ui", "simpleavr_codegen_ssd1306",
           "simpleavr_codegen_nrf24", "simpleavr_codegen_drvlib", "simpleavr_codegen_drivers",
-    "simpleavr_codegen_hd44780", "simpleavr_codegen_ds18b20", "simpleavr_codegen_rtc", "simpleavr_codegen_w25q",
+    "simpleavr_codegen_timebase", "simpleavr_codegen_hd44780", "simpleavr_codegen_ds18b20", "simpleavr_codegen_rtc", "simpleavr_codegen_w25q",
           "simpleavr_codegen_dx",
           "simpleavr_codegen_dx_data", "simpleavr_codegen_dx_ui", "simpleavr_codegen_mega",
           "simpleavr_codegen_mega_data", "simpleavr_codegen_mega_ui", "simpleavr_arduinoprog",

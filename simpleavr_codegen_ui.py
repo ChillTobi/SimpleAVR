@@ -17,6 +17,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLa
 import simpleavr_codegen as cg
 import simpleavr_codegen_nrf24 as nrf
 import simpleavr_codegen_hd44780 as hd
+import simpleavr_codegen_timebase as tbm
 import simpleavr_codegen_ds18b20 as ds
 import simpleavr_codegen_rtc as rtc
 import simpleavr_codegen_w25q as w25
@@ -918,7 +919,7 @@ PAGES = (("pin", "Pin", None), ("system", "System", "#a0a0a0"), ("fuses", "Fuses
          ("timer1", "Timer1", "timer"), ("timer2", "Timer2", "timer"),
          ("timer3", "Timer3", "timer"), ("timer4", "Timer4", "timer"),
          ("adc", "ADC", "analog"), ("comparator", "Comparator", "analog"),
-         ("usb", "USB", "usb"), ("ssd1306", "OLED", "#80cbc4"), ("nrf24", "nRF24L01", "#ce93d8"), ("hd44780", "LCD", "#ffcc80"), ("ds18b20", "DS18B20", "#ef9a9a"), ("rtc_clock", "RTC", "#a5d6a7"), ("w25q", "SPI flash", "#b0bec5"),
+         ("usb", "USB", "usb"), ("timebase", "Time base", "#90a4ae"), ("ssd1306", "OLED", "#80cbc4"), ("nrf24", "nRF24L01", "#ce93d8"), ("hd44780", "LCD", "#ffcc80"), ("ds18b20", "DS18B20", "#ef9a9a"), ("rtc_clock", "RTC", "#a5d6a7"), ("w25q", "SPI flash", "#b0bec5"),
          ("code", "Code preview", None))
 PB_PAGES = ("uart1", "spi1", "i2c1", "timer3", "timer4")      # only on the ATmega328PB
 
@@ -1258,6 +1259,36 @@ class CodeGenWindow(QWidget):
             self.pages[key] = w
             self.stack.addWidget(_wrap(w) if isinstance(w, Page) or key == "pin" else w)
 
+    def _page_timebase(self):
+        """The time base of the drivers (millis()): the same page for every target."""
+        cgm = self.cg
+        samd = ssd.drvlib.kind(cgm) == "samd"
+        intro = ("timebase.c / timebase.h: millis() counts milliseconds. The drivers (LCD, "
+                 "OLED, radio, sensors, flash) never wait with delay loops: they note a time "
+                 "and look at millis() in their xxx_task() function, which main.c calls in "
+                 "its loop. Made as soon as a driver is on; main.c calls timebase_init() "
+                 "(it enables the interrupts).")
+        p = Page(self, "Time base (millis)", intro)
+        d = lambda c: c["timebase"]                                         # noqa: E731
+        if not samd:
+            def opts(c):
+                cs = tbm.candidates(cgm, c)
+                return [("auto", "Automatic: the best free timer")] + \
+                    [(x["id"], x["text"] + ("" if x["free"] else ", in use")) for x in cs]
+            p.combo("Timer", d, "timer", opts)
+
+        def info(c):
+            if samd:
+                return ("The 1 ms SysTick of system_init() (System page) counts the time; "
+                        "millis() is system_millis().")
+            u = tbm.choose(cgm, c)
+            return ("1 ms from the compare interrupt of " + (u["text"] if u else "no timer: none is free") +
+                    ". A 16 bit timer (or TCB) counts exactly 1 ms; the 8 bit Timer0 of the small chips "
+                    "counts the nearest tick below it and adds the rest up. Do not use that timer "
+                    "elsewhere.")
+        p.info(info)
+        return p
+
     def _bus_combo(self, p, d, key, kinds, on):
         """The bus choice of a driver page: the first master of the kind, or a named one."""
         cgm = self.cg
@@ -1271,7 +1302,8 @@ class CodeGenWindow(QWidget):
         intro = ("lcd.c / lcd.h: a driver for HD44780 character displays, either through a "
                  "PCF8574 I2C backpack or on 4 data pins. For the parallel mode give pins the "
                  "function 'GPIO output' with the labels below (R/W to GND). main.c calls "
-                 "lcd_init() after system_init().")
+                 "lcd_init() after system_init() and lcd_task() in the main loop; the text goes into a "
+                 "queue and the time base times the display's pauses, nothing waits.")
         p = Page(self, "HD44780 character LCD", intro)
         d = lambda c: c["hd44780"]                                          # noqa: E731
         on = lambda c: c["hd44780"]["on"]                                   # noqa: E731
@@ -1286,6 +1318,7 @@ class CodeGenWindow(QWidget):
         p.combo("Size", d, "size", list(hd.SIZES), en=on)
         p.check("5x10 dot font (16 x 1 displays)", d, "font", en=on)
         p.check("Backlight on after init", d, "backlight", en=on)
+        p.spin("Queue (characters waiting)", d, "queue", 8, 255, en=on)
         for key, name, must in hd.PINS:
             p.text("Label of " + name + ("" if must else " (empty: none)"), d, key, en=par, maxlen=24)
 
@@ -1296,7 +1329,7 @@ class CodeGenWindow(QWidget):
                  "lcd_goto(col, row) moves, lcd_print_int(), lcd_create_char() makes 8 own "
                  "characters. ")
             t += ("The PCF8574 pins: P0 RS, P1 RW, P2 E, P3 backlight, P4..P7 D4..D7." if c["hd44780"]["mode"] == "i2c"
-                  else "Timing is made with delays, so R/W must be tied to GND.")
+                  else "The display is not read, so R/W must be tied to GND.")
             if c["system"]["f_cpu"] and getattr(self.cg, "__name__", "").endswith("samd"):
                 t += " The 3.3 V pins need a 3.3 V display or a level shifter."
             return t

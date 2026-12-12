@@ -3,6 +3,7 @@
 Each driver module has KEY (its settings, cfg[KEY]), HEADER, INIT (the call in main.c),
 defaults(), used(cfg), check(gen, cfg, f_cpu, ram) and generate(gen, cfg, f_cpu).
 The generators call the functions here."""
+import simpleavr_codegen_timebase as timebase
 import simpleavr_codegen_ssd1306 as ssd1306
 import simpleavr_codegen_hd44780 as hd44780
 import simpleavr_codegen_nrf24 as nrf24
@@ -10,8 +11,9 @@ import simpleavr_codegen_ds18b20 as ds18b20
 import simpleavr_codegen_rtc as rtc
 import simpleavr_codegen_w25q as w25q
 
-DRIVERS = (ssd1306, hd44780, nrf24, ds18b20, rtc, w25q)
+DRIVERS = (timebase, ssd1306, hd44780, nrf24, ds18b20, rtc, w25q)
 KEYS = tuple(d.KEY for d in DRIVERS)
+timebase.USERS = tuple(d.KEY for d in DRIVERS if d is not timebase)   # they count time with it
 
 
 def add_defaults(cfg):
@@ -55,4 +57,15 @@ def add_to_main(text, files):
         if not any(ln.strip().startswith(call) for ln in lines):
             lines.insert(i, f"    {d.INIT:<34}/* {d.NAME} ({d.HEADER}) */")
         i += 1
+    # the tasks of the drivers: they go on in the main loop, in the time of the time base
+    tasks = [d for d in made if getattr(d, "TASK", "")]
+    loop = next((j for j, ln in enumerate(lines) if ln.strip() in ("while (1) {", "for (;;) {")),
+                None)
+    if loop is not None:
+        j = loop + 1
+        for d in tasks:
+            call = d.TASK.split("(")[0] + "("
+            if not any(ln.strip().startswith(call) for ln in lines):
+                lines.insert(j, f"        {d.TASK:<30}/* {d.NAME} */")
+            j += 1
     return "\n".join(lines)

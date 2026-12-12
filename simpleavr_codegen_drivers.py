@@ -10,8 +10,9 @@ import simpleavr_codegen_nrf24 as nrf24
 import simpleavr_codegen_ds18b20 as ds18b20
 import simpleavr_codegen_rtc as rtc
 import simpleavr_codegen_w25q as w25q
+import simpleavr_codegen_examples as examples
 
-DRIVERS = (timebase, ssd1306, hd44780, nrf24, ds18b20, rtc, w25q)
+DRIVERS = (timebase, ssd1306, hd44780, nrf24, ds18b20, rtc, w25q, examples)
 KEYS = tuple(d.KEY for d in DRIVERS)
 timebase.USERS = tuple(d.KEY for d in DRIVERS if d is not timebase)   # they count time with it
 

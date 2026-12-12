@@ -21,6 +21,7 @@ import simpleavr_codegen_timebase as tbm
 import simpleavr_codegen_ds18b20 as ds
 import simpleavr_codegen_rtc as rtc
 import simpleavr_codegen_w25q as w25
+import simpleavr_codegen_examples as exm
 import simpleavr_codegen_ssd1306 as ssd
 import simpleavr_ui as ui
 
@@ -919,7 +920,7 @@ PAGES = (("pin", "Pin", None), ("system", "System", "#a0a0a0"), ("fuses", "Fuses
          ("timer1", "Timer1", "timer"), ("timer2", "Timer2", "timer"),
          ("timer3", "Timer3", "timer"), ("timer4", "Timer4", "timer"),
          ("adc", "ADC", "analog"), ("comparator", "Comparator", "analog"),
-         ("usb", "USB", "usb"), ("timebase", "Time base", "#90a4ae"), ("ssd1306", "OLED", "#80cbc4"), ("nrf24", "nRF24L01", "#ce93d8"), ("hd44780", "LCD", "#ffcc80"), ("ds18b20", "DS18B20", "#ef9a9a"), ("rtc_clock", "RTC", "#a5d6a7"), ("w25q", "SPI flash", "#b0bec5"),
+         ("usb", "USB", "usb"), ("timebase", "Time base", "#90a4ae"), ("ssd1306", "OLED", "#80cbc4"), ("nrf24", "nRF24L01", "#ce93d8"), ("hd44780", "LCD", "#ffcc80"), ("ds18b20", "DS18B20", "#ef9a9a"), ("rtc_clock", "RTC", "#a5d6a7"), ("w25q", "SPI flash", "#b0bec5"), ("example", "Examples", "#fff59d"),
          ("code", "Code preview", None))
 PB_PAGES = ("uart1", "spi1", "i2c1", "timer3", "timer4")      # only on the ATmega328PB
 
@@ -1375,6 +1376,39 @@ class CodeGenWindow(QWidget):
                "rtc_weekday() gives 0..6. " +
                ("DS3231: rtc_temperature(), two daily alarms and the aging offset." if c["rtc_clock"]["chip"] == "ds3231"
                 else "DS1307: rtc_ram_read() / rtc_ram_write() for its 56 bytes of RAM (battery backed)."))
+        return p
+
+    def _page_example(self):
+        """The example programs (OLED clock, radio ping-pong): the same page for every target."""
+        intro = ("example.c / example.h: a ready-made program on top of the drivers. The OLED "
+                 "clock needs the OLED driver (and shows the time of the RTC driver, if it is "
+                 "on, else a software clock from the build time). The ping-pong needs the "
+                 "nRF24L01 driver on two boards: generate board A and board B. main.c calls "
+                 "example_init() and example_task().")
+        p = Page(self, "Examples", intro)
+        d = lambda c: c["example"]                                          # noqa: E731
+        on = lambda c: c["example"]["on"]                                   # noqa: E731
+        clock = lambda c: on(c) and c["example"]["which"] == "clock"        # noqa: E731
+        pong = lambda c: on(c) and c["example"]["which"] == "pingpong"      # noqa: E731
+        p.check("Make the example", d, "on")
+        p.combo("Example", d, "which", list(exm.WHICH), en=on)
+        p.combo("Clock style", d, "style", list(exm.STYLES), en=clock)
+        p.combo("Board", d, "role", list(exm.ROLES), en=pong)
+        p.spin("Ping interval (ms)", d, "interval", 20, 10000, en=pong)
+
+        def info(c):
+            if not on(c):
+                return ""
+            if c["example"]["which"] == "clock":
+                return ("Needs the OLED driver with the frame buffer. With the RTC driver on the "
+                        "time comes from the chip (and is set to the build time when the chip "
+                        "lost its power), else it is counted with millis() from the build time.")
+            return ("Board A sends a counter every interval and counts the answers, lost "
+                    "packets and the round-trip time; board B sends it back (it uses the TX and "
+                    "RX address of the radio page swapped). Generate once with each board "
+                    "setting. The results show on the OLED or LCD, and are in example_sent, "
+                    "example_received and example_lost.")
+        p.info(info)
         return p
 
     def _page_w25q(self):

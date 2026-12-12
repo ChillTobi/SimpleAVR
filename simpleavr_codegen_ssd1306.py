@@ -10,9 +10,13 @@ The generators call:
     buses(gen, cfg)                 [(instance, 'i2c' / 'spi', text)] that can carry it
     check(gen, cfg, f_cpu, ram)     [(level, text)]
     generate(gen, cfg, f_cpu)       {file name: text}
-    add_to_main(text)               main.c that includes the driver and calls ssd1306_init()
 gen is the generator module (simpleavr_codegen, _mega, _dx or _samd).
 """
+
+import simpleavr_codegen_drvlib as drvlib
+
+KEY, HEADER, INIT, NAME = "ssd1306", "ssd1306.h", "ssd1306_init();", "the OLED"
+TASK = "ssd1306_task();"
 
 SIZES = (("128x64", "128 x 64 (0.96\" and 1.3\" modules)"), ("128x32", "128 x 32 (0.91\")"),
          ("96x16", "96 x 16"), ("72x40", "72 x 40 (0.42\")"), ("64x48", "64 x 48 (0.66\")"),
@@ -81,41 +85,8 @@ def buffer_bytes(cfg):
     return w * h // 8 if cfg["ssd1306"]["buffer"] else 0
 
 
-def _kind(gen):
-    n = gen.__name__.rsplit(".", 1)[-1]
-    return {"simpleavr_codegen": "classic", "simpleavr_codegen_mega": "mega",
-            "simpleavr_codegen_dx": "dx", "simpleavr_codegen_samd": "samd"}[n]
-
-
-def buses(gen, cfg):
-    """The bus masters of the settings: [(instance, 'i2c' / 'spi', text)]."""
-    k = _kind(gen)
-    out = []
-    if k == "classic":
-        for i in ("i2c", "i2c1"):
-            if i in gen.periphs(cfg) and gen.used(cfg, i) and cfg[i]["role"] == "master":
-                out.append((i, "i2c", f"{i.upper()} ({'USI' if gen.is_tiny(cfg) else 'TWI'})"))
-        for i in ("spi", "spi1"):
-            if i in gen.periphs(cfg) and gen.used(cfg, i) and cfg[i]["role"] == "master":
-                out.append((i, "spi", f"{i.upper()}" + (" (USI)" if gen.is_tiny(cfg) else "")))
-    elif k == "mega":
-        if gen.used(cfg, "twi"):
-            out.append(("twi", "i2c", "TWI (I2C)"))
-        if gen.used(cfg, "spi"):
-            out.append(("spi", "spi", "SPI"))
-    elif k == "dx":
-        for i in gen.TWIS:
-            if gen.has(cfg, i) and gen.used(cfg, i) and cfg[i].get("role", "host") == "host":
-                out.append((i, "i2c", f"{i.upper()} (I2C)"))
-        for i in gen.SPIS:
-            if gen.has(cfg, i) and gen.used(cfg, i) and cfg[i].get("role", "host") == "host":
-                out.append((i, "spi", i.upper()))
-    else:
-        if gen.used(cfg, "i2c") and cfg["i2c"].get("role", "master") == "master":
-            out.append(("i2c", "i2c", "I2C"))
-        if gen.used(cfg, "spi") and cfg["spi"].get("role", "master") == "master":
-            out.append(("spi", "spi", "SPI"))
-    return out
+_kind = drvlib.kind
+buses = drvlib.buses
 
 
 def bus(gen, cfg):
@@ -249,9 +220,13 @@ def generate(gen, cfg, f_cpu):
     hh += [f"#define SSD1306_BUFFER   {1 if buf else 0}       /* 1: frame buffer and graphics */",
            "", "#define SSD1306_BLACK    0", "#define SSD1306_WHITE    1",
            "#define SSD1306_INVERSE  2", "",
-           "/* Call after system_init(): sets the display up, clears it and switches it on.",
-           "   Returns 0, or 1 when the display does not answer (I2C). */",
-           "uint8_t ssd1306_init(void);",
+           "/* Call after system_init(): starts the display and returns. ssd1306_task() (main.c",
+           "   calls it) waits on the time base for the reset and the supply, sends the setup,",
+           "   clears the display and switches it on: ssd1306_ready() is 1 then. With the frame",
+           "   buffer you can draw at any time (ssd1306_update() shows it once the display is",
+           "   ready); without it text and commands are dropped until it is ready. */",
+           "void ssd1306_init(void);", "void ssd1306_task(void);",
+           "uint8_t ssd1306_ready(void);",
            "uint8_t ssd1306_error(void);           /* 1: a transfer failed since the init */",
            "void ssd1306_command(uint8_t c);",
            "void ssd1306_commands(const uint8_t *c, uint8_t n);",
@@ -303,19 +278,17 @@ def generate(gen, cfg, f_cpu):
     # ── ssd1306.c ──
     cc = ["/* ssd1306.c: SSD1306 OLED driver. Made by the SimpleAVR code generator. */",
           '#include "ssd1306.h"', '#include "system.h"', '#include "gpio.h"',
-          f'#include "{inst}.h"', "#include <string.h>", "", "#ifdef __AVR__",
-          "#include <avr/pgmspace.h>", "#include <util/delay.h>",
+          f'#include "{inst}.h"', "#include <string.h>", '#include "timebase.h"', "", "#ifdef __AVR__",
+          "#include <avr/pgmspace.h>",
           "#define SSD1306_FLASH            PROGMEM",
-          "#define SSD1306_READ(p)          pgm_read_byte(p)",
-          "static void wait_ms(uint16_t ms) { while (ms--) _delay_ms(1); }", "#else",
+          "#define SSD1306_READ(p)          pgm_read_byte(p)", "#else",
           "#define SSD1306_FLASH",
           "#define SSD1306_READ(p)          (*(const uint8_t *)(p))",
-          f"static void wait_ms(uint16_t ms)    /* at least ms milliseconds ({f_cpu // 1000000} MHz) */",
-          "{", "    while (ms--)",
-          f"        for (volatile uint32_t i = 0; i < {max(1, f_cpu // 3000)}UL; i++) {{ }}",
-          "}", "#endif", "",
+          "#endif", "",
           f"#define COL_OFFSET {off}             /* the panel's first column in the controller */",
-          "", "static uint8_t err;", "static uint8_t cur_col, cur_row;"]
+          "", "static uint8_t err;", "static uint8_t cur_col, cur_row;",
+          "static uint8_t live;                   /* the display takes data (from the setup on) */",
+          "static uint8_t ready, step;", "static uint32_t at;              /* millis(): the next step */"]
     if buf:
         cc += ["uint8_t ssd1306_buffer[SSD1306_WIDTH * SSD1306_PAGES];"]
     cc += ["", "static const uint8_t font[96 * 5] SSD1306_FLASH = {"] + _font_c() + ["};", ""]
@@ -337,7 +310,7 @@ def generate(gen, cfg, f_cpu):
     if kd == "i2c":
         cc += ["/* control byte 0x00: commands follow, 0x40: data follows */",
                "static void xfer(uint8_t ctrl, const uint8_t *p, uint16_t len, uint8_t how, uint8_t fill)",
-               "{", f"    uint8_t buf[1 + {chunk}];", "    buf[0] = ctrl;", "    while (len) {",
+               "{", f"    uint8_t buf[1 + {chunk}];", "    if (!live)", "        return;", "    buf[0] = ctrl;", "    while (len) {",
                f"        uint8_t n = len > {chunk} ? {chunk} : (uint8_t)len;",
                "        for (uint8_t i = 0; i < n; i++)",
                "            buf[1 + i] = how == 2 ? fill : how == 1 ? SSD1306_READ(p + i) : p[i];",
@@ -347,7 +320,8 @@ def generate(gen, cfg, f_cpu):
     else:
         cc += ["/* D/C low: commands, high: data */",
                "static void xfer(uint8_t ctrl, const uint8_t *p, uint16_t len, uint8_t how, uint8_t fill)",
-               "{", f"    if (ctrl) {dc}_high(); else {dc}_low();" if dc else "    (void)ctrl;"]
+               "{", "    if (!live)", "        return;",
+               f"    if (ctrl) {dc}_high(); else {dc}_low();" if dc else "    (void)ctrl;"]
         if cs:
             cc.append(f"    {cs}_low();")
         cc += ["    while (len--) {",
@@ -366,19 +340,27 @@ def generate(gen, cfg, f_cpu):
            "    uint8_t c[6] = {0x21, (uint8_t)(COL_OFFSET + col),",
            "                    (uint8_t)(COL_OFFSET + SSD1306_WIDTH - 1),",
            "                    0x22, row, SSD1306_PAGES - 1};", "    ssd1306_commands(c, 6);",
-           "}", "", "uint8_t ssd1306_init(void)", "{", "    err = 0;"]
+           "}", "", "uint8_t ssd1306_ready(void) { return ready; }", "",
+           "void ssd1306_init(void)", "{", "    err = 0;", "    live = 0;", "    ready = 0;"]
     if cs:
         cc.append(f"    {cs}_high();")
     if res:
-        cc += [f"    {res}_high();", "    wait_ms(1);", f"    {res}_low();", "    wait_ms(10);",
-               f"    {res}_high();", "    wait_ms(10);"]
+        cc += [f"    {res}_high();", "    step = 0;", "    at = millis() + 1;"]
     else:
-        cc += ["    wait_ms(50);                       /* the display's supply comes up */"]
-    cc += ["    xfer(0x00, init_seq, sizeof init_seq, 1, 0);", "    if (err)", "        return 1;",
-           "    ssd1306_clear();"]
+        cc += ["    step = 2;", "    at = millis() + 50;                /* the display's supply comes up */"]
+    cc += ["}", "", "void ssd1306_task(void)", "{", "    if (ready || !time_reached(at))", "        return;"]
+    if res:
+        cc += ["    if (step == 0) {", f"        {res}_low();", "        at = millis() + 10;", "        step = 1;",
+               "        return;", "    }", "    if (step == 1) {", f"        {res}_high();",
+               "        at = millis() + 10;", "        step = 2;", "        return;", "    }"]
+    cc += ["    live = 1;                          /* the setup, the clear picture, on */",
+           "    err = 0;", "    xfer(0x00, init_seq, sizeof init_seq, 1, 0);", "    if (err) {",
+           "        at = millis() + 1000;          /* no answer (ssd1306_error()): try again in a second */",
+           "        return;", "    }"]
+    cc += ["    ssd1306_clear();" if not buf else ""]
     if buf:
         cc.append("    ssd1306_update();")
-    cc += ["    ssd1306_command(0xAF);                 /* on */", "    return err;", "}", "",
+    cc += ["    ssd1306_command(0xAF);             /* on */", "    ready = 1;", "}", "",
            "void ssd1306_on(uint8_t on) { ssd1306_command(on ? 0xAF : 0xAE); }",
            "void ssd1306_invert(uint8_t on) { ssd1306_command(on ? 0xA7 : 0xA6); }", "",
            "void ssd1306_contrast(uint8_t c)", "{", "    uint8_t b[2] = {0x81, c};",
@@ -520,15 +502,3 @@ def generate(gen, cfg, f_cpu):
                "                }", "        }", "        x += 6 * scale;", "    }", "}"]
     cc.append("")
     return {"ssd1306.h": "\n".join(hh), "ssd1306.c": "\n".join(cc)}
-
-
-def add_to_main(text):
-    """main.c that includes ssd1306.h and calls ssd1306_init() after system_init()."""
-    lines = text.split("\n")
-    last = max((i for i, ln in enumerate(lines) if ln.startswith('#include "')), default=-1)
-    if '#include "ssd1306.h"' not in lines:
-        lines.insert(last + 1, '#include "ssd1306.h"')
-    i = lines.index("    system_init();")
-    if not lines[i + 1].strip().startswith("ssd1306_init();"):
-        lines.insert(i + 1, "    ssd1306_init();                   /* the OLED (ssd1306.h) */")
-    return "\n".join(lines)

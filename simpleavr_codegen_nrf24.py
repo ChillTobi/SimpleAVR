@@ -6,9 +6,12 @@ and drives CE and CSN through GPIO outputs with labels; IRQ is an optional GPIO 
 Made: nrf24.c / nrf24.h.
 
 The generators call defaults(), used(cfg), check(gen, cfg), generate(gen, cfg, f_cpu)
-and add_to_main(text), as for simpleavr_codegen_ssd1306.
+as for simpleavr_codegen_ssd1306.
 """
 import simpleavr_codegen_ssd1306 as ssd
+
+KEY, HEADER, INIT, NAME = "nrf24", "nrf24.h", "nrf24_init();", "the radio"
+TASK = "nrf24_task();"
 
 RATES = (("250k", "250 kbit/s (nRF24L01+ only, longest range)"), ("1M", "1 Mbit/s"),
          ("2M", "2 Mbit/s"))
@@ -153,18 +156,25 @@ def generate(gen, cfg, f_cpu):
            "bytes in every packet (fixed length) */"),
           f"#define NRF24_DYNAMIC      {1 if dyn else 0}",
           f"#define NRF24_AUTOACK      {1 if n['autoack'] else 0}", "",
-          "/* Call after system_init(): sets the radio up (standby, not listening).",
-          "   Returns 0, or 1 when no radio answers on the SPI. */",
-          "uint8_t nrf24_init(void);", "",
+          "/* Nothing waits: the work goes on in nrf24_task() (main.c calls it) on the time base. */",
+          "#define NRF24_STARTING 0                 /* nrf24_state(): powering up (100 ms + 5 ms) */",
+          "#define NRF24_READY    1",
+          "#define NRF24_NONE     2                 /* no radio answered on the SPI */", "",
+          "/* Call after system_init(): starts the radio (standby, not listening) and returns. */",
+          "void nrf24_init(void);",
+          "void nrf24_task(void);              /* call in the main loop */",
+          "uint8_t nrf24_state(void);", "",
           "/* send one packet (len 1..NRF24_PAYLOAD; with a fixed length the rest is filled",
-          "   with 0) to the TX address and wait: 0 sent (and acknowledged with auto",
-          "   acknowledge), 1 no acknowledge after the retries, 2 time-out. The radio",
-          "   goes back to listening if it was. */",
+          "   with 0) to the TX address: the packet is copied, 0 queued, 1 the last one is still",
+          "   going out. nrf24_busy() is 1 until it is out; then nrf24_sent() tells: 1 sent (and",
+          "   acknowledged with auto acknowledge), 2 no acknowledge after the retries, 3 time-out",
+          "   (0: nothing yet). The radio goes back to listening if it was. */",
           "uint8_t nrf24_send(const void *data, uint8_t len);",
-          "void nrf24_listen(void);            /* receive mode (CE high) */",
+          "uint8_t nrf24_busy(void);", "uint8_t nrf24_sent(void);",
+          "void nrf24_listen(void);            /* receive mode (CE high), when the radio is ready */",
           "void nrf24_standby(void);           /* stop listening (standby-I) */",
           "void nrf24_power_down(void);        /* about 1 uA; nrf24_listen() or nrf24_send()",
-          "                                       powers it up again */",
+          "                                       powers it up again (5 ms) */",
           "/* a packet is waiting: its pipe + 1 (1: pipe 0 = TX address, 2: pipe 1 = RX",
           "   address), 0: none */",
           "uint8_t nrf24_available(void);",
@@ -186,12 +196,9 @@ def generate(gen, cfg, f_cpu):
 
     cc = ["/* nrf24.c: nRF24L01(+) radio driver. Made by the SimpleAVR code generator. */",
           '#include "nrf24.h"', '#include "system.h"', '#include "gpio.h"',
-          f'#include "{inst}.h"', "", "#ifdef __AVR__", "#include <util/delay.h>",
-          "#define wait_us(us)  _delay_us(us)", "static void wait_ms(uint8_t ms) { while (ms--) _delay_ms(1); }",
-          "#else",
-          f"static void wait_us(uint16_t us)   /* at least us microseconds ({f_cpu // 1000000} MHz) */",
-          "{", f"    for (volatile uint32_t i = 0; i < (uint32_t)us * {max(1, f_cpu // 3000000)}UL; i++) {{ }}",
-          "}", "static void wait_ms(uint8_t ms) { while (ms--) wait_us(1000); }", "#endif", "",
+          f'#include "{inst}.h"', '#include "timebase.h"', "",
+          "/* the radio's times: power-on reset, crystal start-up, a packet with its retries */",
+          "#define POWER_ON_MS 100", "#define CRYSTAL_MS  5", "#define TX_LIMIT_MS 100", "",
           "/* registers and commands */",
           "#define CONFIG 0x00", "#define EN_AA 0x01", "#define EN_RXADDR 0x02",
           "#define SETUP_AW 0x03", "#define SETUP_RETR 0x04", "#define RF_CH 0x05",
@@ -230,15 +237,8 @@ def generate(gen, cfg, f_cpu):
            "/* pipe 0 takes the acknowledge: it has the TX address too */",
            "void nrf24_set_tx_address(const uint8_t *addr)", "{",
            "    write_addr(TX_ADDR, addr);", "    write_addr(RX_ADDR_P0, addr);", "}", "",
-           "uint8_t nrf24_init(void)", "{"]
-    if ce:
-        cc.append(f"    {ce}_low();")
-    if csn:
-        cc.append(f"    {csn}_high();")
-    cc += ["    listening = 0;", "    wait_ms(100);                       /* power on reset: 100 ms */",
-           f"    nrf24_write_reg(SETUP_AW, {aw - 2});",
-           f"    if (nrf24_read_reg(SETUP_AW) != {aw - 2})",
-           "        return 1;                       /* no radio */",
+           "static void configure(void)", "{"]
+    cc += ["    nrf24_write_reg(SETUP_AW, " + str(aw - 2) + ");",
            "    nrf24_write_reg(CONFIG, CONFIG_BASE);",
            f"    nrf24_write_reg(EN_AA, 0x{0x03 if n['autoack'] else 0:02X});",
            "    nrf24_write_reg(EN_RXADDR, 0x03);   /* pipes 0 and 1 */",
@@ -257,43 +257,74 @@ def generate(gen, cfg, f_cpu):
                "    nrf24_write_reg(RX_PW_P0, NRF24_PAYLOAD);", "    nrf24_write_reg(RX_PW_P1, NRF24_PAYLOAD);"]
     cc += ["    nrf24_set_tx_address(tx_addr);", "    nrf24_set_rx_address(rx_addr);",
            "    nrf24_flush_rx();", "    nrf24_flush_tx();",
-           "    nrf24_write_reg(STATUS, RX_DR | TX_DS | MAX_RT);",
-           "    nrf24_write_reg(CONFIG, CONFIG_BASE | PWR_UP);",
-           "    wait_ms(5);                         /* start-up of the crystal: 1.5 ms (5 ms) */",
-           "    return 0;", "}", "",
-           "void nrf24_listen(void)", "{",
-           "    nrf24_write_reg(CONFIG, CONFIG_BASE | PWR_UP | PRIM_RX);",
-           "    nrf24_write_reg(STATUS, RX_DR | TX_DS | MAX_RT);",
-           f"    {ce}_high();" if ce else "", "    wait_us(130);                       /* RX settling */",
-           "    listening = 1;", "}", "",
-           "void nrf24_standby(void)", "{", f"    {ce}_low();" if ce else "",
-           "    nrf24_write_reg(CONFIG, CONFIG_BASE | PWR_UP);", "    listening = 0;", "}", "",
-           "void nrf24_power_down(void)", "{", f"    {ce}_low();" if ce else "",
-           "    nrf24_write_reg(CONFIG, CONFIG_BASE);", "    listening = 0;", "}", "",
-           "uint8_t nrf24_send(const void *data, uint8_t len)", "{",
-           "    uint8_t was = listening, r = 2;", "    const uint8_t *p = (const uint8_t *)data;"]
+           "    nrf24_write_reg(STATUS, RX_DR | TX_DS | MAX_RT);", "}", "",
+           "static uint8_t state;                  /* NRF24_STARTING / READY / NONE */",
+           "static uint8_t step;                   /* of the start: 0 power-on reset, 1 crystal */",
+           "static uint8_t powered, want_rx, listening;",
+           "static uint8_t tx_state;               /* 0 idle, 1 queued, 2 on the air */",
+           "static uint8_t tx_result, tx_len;", "static uint8_t txbuf[NRF24_PAYLOAD];",
+           "static uint32_t at, tx_limit;          /* millis(): ready again / give up */", "",
+           "uint8_t nrf24_state(void) { return state; }",
+           "uint8_t nrf24_busy(void) { return tx_state != 0; }",
+           "uint8_t nrf24_sent(void) { return tx_state ? 0 : tx_result; }", "",
+           "void nrf24_init(void)", "{"]
     if ce:
         cc.append(f"    {ce}_low();")
-    cc += ["    if (len > NRF24_PAYLOAD)", "        len = NRF24_PAYLOAD;",
-           "    if ((nrf24_read_reg(CONFIG) & PWR_UP) == 0) {",
-           "        nrf24_write_reg(CONFIG, CONFIG_BASE | PWR_UP);", "        wait_ms(5);", "    }",
-           "    nrf24_write_reg(CONFIG, CONFIG_BASE | PWR_UP);   /* TX */",
+    if csn:
+        cc.append(f"    {csn}_high();")
+    cc += ["    state = NRF24_STARTING;", "    step = 0;", "    powered = 0;", "    listening = 0;",
+           "    tx_state = 0;", "    tx_result = 0;", "    at = millis() + POWER_ON_MS;", "}", "",
+           "static void power_up(void)", "{", "    nrf24_write_reg(CONFIG, CONFIG_BASE | PWR_UP);",
+           "    powered = 1;", "    at = millis() + CRYSTAL_MS;         /* start-up of the crystal: 1.5 ms (5 ms) */", "}", "",
+           "static void start_rx(void)", "{",
+           "    nrf24_write_reg(CONFIG, CONFIG_BASE | PWR_UP | PRIM_RX);",
+           "    nrf24_write_reg(STATUS, RX_DR | TX_DS | MAX_RT);"]
+    cc += [f"    {ce}_high();" if ce else "", "    listening = 1;", "}", "",
+           "void nrf24_listen(void) { want_rx = 1; }", "",
+           "void nrf24_standby(void)", "{", "    want_rx = 0;", "    if (tx_state == 2)",
+           "        return;                         /* after the packet */",
+           f"    {ce}_low();" if ce else "",
+           "    if (powered)", "        nrf24_write_reg(CONFIG, CONFIG_BASE | PWR_UP);", "    listening = 0;", "}", "",
+           "void nrf24_power_down(void)", "{", "    want_rx = 0;", f"    {ce}_low();" if ce else "",
+           "    nrf24_write_reg(CONFIG, CONFIG_BASE);", "    powered = 0;", "    listening = 0;",
+           "    if (tx_state == 2) {", "        tx_state = 0;", "        tx_result = 3;", "    }", "}", "",
+           "uint8_t nrf24_send(const void *data, uint8_t len)", "{",
+           "    const uint8_t *p = (const uint8_t *)data;", "    if (tx_state)", "        return 1;",
+           "    if (len > NRF24_PAYLOAD)", "        len = NRF24_PAYLOAD;",
+           "    for (uint8_t i = 0; i < len; i++)", "        txbuf[i] = p[i];", "    tx_len = len;",
+           "    tx_result = 0;", "    tx_state = 1;", "    return 0;", "}", "",
+           "/* the packet goes to the TX FIFO, CE high sends it */",
+           "static void start_tx(void)", "{"]
+    if ce:
+        cc.append(f"    {ce}_low();")
+    cc += ["    listening = 0;", "    nrf24_write_reg(CONFIG, CONFIG_BASE | PWR_UP);   /* TX */",
            "    nrf24_flush_tx();", "    nrf24_write_reg(STATUS, TX_DS | MAX_RT);"]
     cc += [f"    {csn}_low();" if csn else "",
            f"    xfer({'W_TX_PAYLOAD' if n['autoack'] else 'W_TX_PAYLOAD_NOACK'});",
-           "    for (uint8_t i = 0; i < len; i++)", "        xfer(p[i]);"]
+           "    for (uint8_t i = 0; i < tx_len; i++)", "        xfer(txbuf[i]);"]
     if not dyn:
-        cc += ["    for (uint8_t i = len; i < NRF24_PAYLOAD; i++)", "        xfer(0);"]
+        cc += ["    for (uint8_t i = tx_len; i < NRF24_PAYLOAD; i++)", "        xfer(0);"]
     cc += [f"    {csn}_high();" if csn else "",
-           f"    {ce}_high();" if ce else "", "    wait_us(15);                        /* CE pulse: at least 10 us */",
-           f"    {ce}_low();" if ce else "",
-           "    /* the longest: 16 tries of 4 ms; give up after about 100 ms */",
-           "    for (uint16_t t = 0; t < 1000; t++) {", "        uint8_t st = nrf24_status();",
-           "        if (st & TX_DS) {", "            r = 0;", "            break;", "        }",
-           "        if (st & MAX_RT) {", "            r = 1;", "            break;", "        }",
-           "        wait_us(100);", "    }", "    nrf24_write_reg(STATUS, TX_DS | MAX_RT);",
-           "    if (r)", "        nrf24_flush_tx();", "    if (was)", "        nrf24_listen();",
-           "    return r;", "}", "",
+           f"    {ce}_high();" if ce else "",
+           "    tx_limit = millis() + TX_LIMIT_MS;  /* the longest: 16 tries of 4 ms */",
+           "    tx_state = 2;", "}", "",
+           "void nrf24_task(void)", "{", "    if (state == NRF24_STARTING) {", "        if (!time_reached(at))",
+           "            return;", "        if (step == 0) {", "            configure();",
+           f"            if (nrf24_read_reg(SETUP_AW) != {aw - 2}) {{",
+           "                state = NRF24_NONE;     /* no radio */", "                return;", "            }",
+           "            power_up();", "            step = 1;", "        } else {",
+           "            state = NRF24_READY;", "        }", "        return;", "    }",
+           "    if (state != NRF24_READY || !time_reached(at))", "        return;",
+           "    if (tx_state == 2) {", "        uint8_t st = nrf24_status();", "        uint8_t r = 0;",
+           "        if (st & TX_DS)", "            r = 1;", "        else if (st & MAX_RT)", "            r = 2;",
+           "        else if (time_reached(tx_limit))", "            r = 3;", "        if (r) {"]
+    cc += [f"            {ce}_low();" if ce else "",
+           "            nrf24_write_reg(STATUS, TX_DS | MAX_RT);", "            if (r != 1)",
+           "                nrf24_flush_tx();", "            tx_result = r;", "            tx_state = 0;", "        }",
+           "        return;", "    }",
+           "    if ((tx_state || want_rx) && !powered) {          /* wake it from power-down */",
+           "        power_up();", "        return;", "    }",
+           "    if (tx_state == 1)", "        start_tx();", "    else if (want_rx && !listening)", "        start_rx();", "}", "",
            "uint8_t nrf24_available(void)", "{",
            "    if (nrf24_read_reg(FIFO_STATUS) & 0x01)   /* RX_EMPTY */", "        return 0;",
            "    uint8_t pipe = (nrf24_status() >> 1) & 7;",
@@ -312,31 +343,5 @@ def generate(gen, cfg, f_cpu):
            "        if (i < max)", "            b[i] = v;", "    }",
            f"    {csn}_high();" if csn else "", "    nrf24_write_reg(STATUS, RX_DR);",
            "    return len < max ? len : max;", "}", ""]
-    return {"nrf24.h": "\n".join(hh), "nrf24.c": "\n".join(_tidy(cc))}
+    return {"nrf24.h": "\n".join(hh), "nrf24.c": "\n".join(ssd.drvlib.tidy(cc))}
 
-
-def _tidy(lines):
-    """Drop the empty lines left inside function bodies by optional pin calls."""
-    out = []
-    depth = 0
-    for ln in lines:
-        if ln == "" and depth > 0:
-            continue
-        out.append(ln)
-        depth += ln.count("{") - ln.count("}")
-    return out
-
-
-def add_to_main(text):
-    """main.c that includes nrf24.h and calls nrf24_init() after system_init() (and after
-    ssd1306_init())."""
-    lines = text.split("\n")
-    last = max((i for i, ln in enumerate(lines) if ln.startswith('#include "')), default=-1)
-    if '#include "nrf24.h"' not in lines:
-        lines.insert(last + 1, '#include "nrf24.h"')
-    i = lines.index("    system_init();")
-    while lines[i + 1].strip().startswith("ssd1306_init();"):
-        i += 1
-    if not lines[i + 1].strip().startswith("nrf24_init();"):
-        lines.insert(i + 1, "    nrf24_init();                     /* the radio (nrf24.h) */")
-    return "\n".join(lines)

@@ -12,7 +12,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QGridLayout, QLabel, QComboBo
                              QCheckBox, QMenu)
 
 import simpleavr_codegen_samd as sg
-from simpleavr_codegen_ui import CodeGenWindow, Page, FIELD_W, swatch
+from simpleavr_codegen_ui import CodeGenWindow, Page, field_w, swatch
 
 PAGES = (("pin", "Pin", None), ("system", "System", "#a0a0a0"),
          ("uart", "UART", "uart"), ("spi", "SPI", "spi"), ("i2c", "I2C", "i2c"),
@@ -107,6 +107,9 @@ class SamdCodeGenWindow(CodeGenWindow):
 
     # ── pins ──
     def _pin_menu(self, pin, pos):
+        if pin != self.sel:
+            self._pin_name_changed()            # a typed name goes to the pin it was typed for
+            self.pin_name.clearFocus()          # else the page keeps showing that text
         self.sel = pin
         self.view.sel = pin
         self.view.update()
@@ -195,7 +198,7 @@ class SamdCodeGenWindow(CodeGenWindow):
                                         ("Output starts", self.pin_level),
                                         ("Pull resistor", self.pin_pullc),
                                         ("Interrupt on", self.pin_sense))):
-            wid.setFixedWidth(FIELD_W)
+            wid.setFixedWidth(field_w())
             lb = QLabel(lab)
             g.addWidget(lb, r, 0)
             g.addWidget(wid, r, 1, Qt.AlignRight)
@@ -325,7 +328,8 @@ class SamdCodeGenWindow(CodeGenWindow):
                 vis=lambda c: c["system"]["clock"] == "xosc",
                 put=lambda c, v: (c["system"].__setitem__("xosc_xtal", v),
                                   sg.set_clock(c, c["system"]["clock"])))
-        p.check("SysTick every 1 ms (system_millis(), system_delay_ms())", d, "systick")
+        p.check("SysTick every 1 ms (system_millis(), system_delay_ms()); off: not started", d,
+                "systick")
         p.section("Clock generators and outputs")
         srcs = [(k, t) for k, t, _ in sg.GEN_SRCS]
         for g_ in (6, 7):

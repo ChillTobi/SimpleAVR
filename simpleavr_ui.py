@@ -408,11 +408,33 @@ def _n(count, word):
     return f"{count} {word}" + ("" if count == 1 else "s")
 
 
+class _WidthSync(QObject):
+    """Sizes buttons once they are shown (stylesheet and font are applied by then):
+    every button of the group gets the width of the widest one, at least the minimum."""
+
+    def __init__(self, buttons, minimum=78):
+        super().__init__(buttons[0])
+        self.buttons = list(buttons)
+        self.minimum = minimum
+        for b in self.buttons:
+            b._width_sync = self
+            b.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Show and obj._width_sync is self:
+            for b in self.buttons:
+                b.ensurePolished()
+            w = max([self.minimum] + [b.sizeHint().width() + 6 for b in self.buttons])
+            for b in self.buttons:
+                b.setFixedWidth(w)
+                b.removeEventFilter(self)
+        return False
+
+
 def fixed_button(text, slot, parent=None, tip=None):
     b = QPushButton(text, parent)
     b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-    w = b.fontMetrics().horizontalAdvance(text) + 28
-    b.setFixedWidth(max(78, w))
+    _WidthSync([b])
     b.clicked.connect(slot)
     if tip:
         b.setToolTip(tip)
@@ -424,6 +446,8 @@ def button_row(*buttons):
     lay.setContentsMargins(0, 0, 0, 0)
     lay.setSpacing(6)
     lay.addStretch(1)
+    if len(buttons) > 1:
+        _WidthSync(buttons)          # replaces the single-button syncs: all the same width
     for b in buttons:
         lay.addWidget(b)
     return lay

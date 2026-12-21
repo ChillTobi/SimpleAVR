@@ -5,14 +5,14 @@ Generate."""
 
 import os
 
-from PyQt5.QtCore import Qt, QRectF, QPointF, QPoint, QTimer, pyqtSignal, QEvent
+from PyQt5.QtCore import Qt, QRectF, QPointF, QPoint, QTimer, pyqtSignal, QEvent, QSize
 from PyQt5.QtGui import (QPainter, QColor, QPen, QFont, QTransform, QPixmap, QIcon,
                          QPolygonF, QFontMetrics)
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
                              QComboBox, QSpinBox, QDoubleSpinBox, QCheckBox, QLineEdit,
                              QListWidget, QListWidgetItem, QStackedWidget, QSplitter, QMenu,
                              QPlainTextEdit, QMessageBox, QToolTip, QScrollArea, QFrame,
-                             QSizePolicy)
+                             QSizePolicy, QApplication, QStyle, QStyleOptionComboBox)
 
 import simpleavr_codegen as cg
 import simpleavr_codegen_nrf24 as nrf
@@ -25,10 +25,23 @@ import simpleavr_codegen_examples as exm
 import simpleavr_codegen_ssd1306 as ssd
 import simpleavr_ui as ui
 
-FIELD_W = 200           # every field of a page has this width (dialog style)
+FIELD_CHARS = 42        # every field of a page has this width (dialog style), in 'x'
 P = 34                  # pin pitch of the drawing
-BW, BH = 172, 24        # function box: length, thickness
+BW, BH = 220, 24        # function box (the pin drop-down): length, thickness
 PL, GAP = 20, 8         # pin length, gap pin - box
+
+
+_FIELD_MIN = 0          # widened by CodeGenWindow._fit_fields to the widest drop-down entry
+_FIELD_SEEN = set()     # every width field_w() gave out: those widgets are the fields
+
+
+def field_w():
+    """The width of the fields and drop-downs in pixels: from the font, so that the texts
+    also fit on a screen with a high resolution (where the font has more pixels). Never
+    narrower than the widest entry of any drop-down (see _fit_fields)."""
+    w = max(_FIELD_MIN, QFontMetrics(QApplication.font()).horizontalAdvance("x") * FIELD_CHARS)
+    _FIELD_SEEN.add(w)
+    return w
 
 
 def _lum(c):
@@ -69,8 +82,10 @@ def box_text(cfg, pin):
 
 # ── the drawing ──────────────────────────────────────────────────────────────
 class PinView(QWidget):
-    """Top view; a click on a pin (or its box) opens the pin's menu."""
-    clicked = pyqtSignal(str, QPoint)
+    """Top view; a click on a pin's box (the drop-down) opens the pin's menu, a click on the
+    pin itself (its pad) only selects it and shows its options."""
+    clicked = pyqtSignal(str, QPoint)           # the box: pin, where the menu goes
+    selected = pyqtSignal(str)                  # the pad
 
     def __init__(self, parent=None, mod=None):
         super().__init__(parent)
@@ -595,8 +610,13 @@ class PinView(QWidget):
         it = self.item_at(e.pos())
         if it is None or not self.clickable(it["pin"]):
             return
-        r = self.xf.mapRect(it["box"])
-        self.clicked.emit(it["pin"], self.mapToGlobal(QPoint(int(r.left()), int(r.bottom()) + 1)))
+        inv, ok = self.xf.inverted()
+        if ok and it["box"].contains(inv.map(QPointF(e.pos()))):
+            r = self.xf.mapRect(it["box"])
+            self.clicked.emit(it["pin"],
+                              self.mapToGlobal(QPoint(int(r.left()), int(r.bottom()) + 1)))
+        else:
+            self.selected.emit(it["pin"])
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.RightButton and self.drag is not None:
@@ -729,7 +749,7 @@ class Page(QWidget):
               vis=None):
         """opts: [(value, text)] or cfg -> [(value, text)]; d: cfg -> dict."""
         w = QComboBox()
-        w.setFixedWidth(FIELD_W)
+        w.setFixedWidth(field_w())
         if tip:
             w.setToolTip(tip)
         state = {"opts": None}
@@ -765,7 +785,7 @@ class Page(QWidget):
         """An editable combo for a number (baud rates, frequencies)."""
         w = QComboBox()
         w.setEditable(True)
-        w.setFixedWidth(FIELD_W)
+        w.setFixedWidth(field_w())
         w.setInsertPolicy(QComboBox.NoInsert)
         for v in values:
             w.addItem(f"{v}{suffix}", v)
@@ -801,7 +821,7 @@ class Page(QWidget):
     def text(self, label, d, key, en=None, vis=None, maxlen=None):
         """A line of text (USB strings)."""
         w = QLineEdit()
-        w.setFixedWidth(FIELD_W)
+        w.setFixedWidth(field_w())
         if maxlen:
             w.setMaxLength(maxlen)
 
@@ -822,7 +842,7 @@ class Page(QWidget):
     def spin(self, label, d, key, lo, hi, suffix="", en=None, get=None, put=None, hexa=False,
              group=False, vis=None):
         w = QSpinBox()
-        w.setFixedWidth(FIELD_W)
+        w.setFixedWidth(field_w())
         w.setRange(lo, 65535 if callable(hi) else hi)
         w.setKeyboardTracking(False)           # a value when typing is done, not per digit
         w.setGroupSeparatorShown(group)
@@ -966,7 +986,7 @@ class CodeGenWindow(QWidget):
         top = QHBoxLayout()
         top.addWidget(QLabel("Target"))
         self.target = QComboBox()
-        self.target.setFixedWidth(FIELD_W + 40)
+        self.target.setFixedWidth(field_w())
         self.target.currentIndexChanged.connect(self._target_changed)
         top.addWidget(self.target)
         top.addSpacing(16)
@@ -985,6 +1005,7 @@ class CodeGenWindow(QWidget):
         ll.setContentsMargins(0, 0, 0, 0)
         self.view = PinView(mod=self.cg)
         self.view.clicked.connect(self._pin_menu)
+        self.view.selected.connect(self._pin_select)
         ll.addWidget(self.view, 1)
         self.legend = Legend()
         ll.addWidget(self.legend)
@@ -993,8 +1014,7 @@ class CodeGenWindow(QWidget):
         right = QWidget()
         rl = QHBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
-        self.nav = QListWidget()
-        self.nav.setFixedWidth(130)
+        self.nav = QListWidget()          # width: _fit_nav()
         self.stack = QStackedWidget()
         self.pages = {}
         for key, text, _ in self.PAGES:
@@ -1006,7 +1026,7 @@ class CodeGenWindow(QWidget):
         split.addWidget(right)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
-        split.setSizes([700, 520])
+        self.split = split
         lay.addWidget(split, 1)
 
         self.msgs = QLabel()
@@ -1040,6 +1060,11 @@ class CodeGenWindow(QWidget):
             self.resize(1360, 820)
         self.nav.setCurrentRow(1)
         self._fill_targets()
+        self._sized = False                     # _make_room() at the first show
+        self._save_timer = QTimer(self)         # every change is saved, soon after it
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(300)
+        self._save_timer.timeout.connect(self.save_config)
 
     @property
     def f_cpu(self):
@@ -1130,6 +1155,7 @@ class CodeGenWindow(QWidget):
                 self.status.setText(f"Cannot save the settings: {e}")
 
     def closeEvent(self, e):
+        self._save_timer.stop()
         self.s["codegen_geometry"] = bytes(self.saveGeometry()).hex()
         self.save_config()
         super().closeEvent(e)
@@ -1139,11 +1165,70 @@ class CodeGenWindow(QWidget):
         self.save_config()
         self.close()
 
+    def _fit_nav(self):
+        """The page list as wide as its longest name (bold ones included), with room
+        for the vertical scroll bar of a low window."""
+        self.nav.ensurePolished()
+        self.nav.setFixedWidth(self.nav.sizeHintForColumn(0) + 2 * self.nav.frameWidth()
+                               + self.nav.verticalScrollBar().sizeHint().width() + 4)
+
+    def _fit_fields(self):
+        """All fields and drop-downs of the pages get one width, the widest entry of any
+        drop-down (the font, the arrow and the padding are known once the window is
+        shown), so that every selected text is fully visible and the fields stay equal."""
+        global _FIELD_MIN
+        fields = [w for w in self.findChildren(QWidget)
+                  if w.minimumWidth() == w.maximumWidth() and w.minimumWidth() in _FIELD_SEEN]
+        if not fields:
+            return
+        need = 0
+        for w in fields:
+            if isinstance(w, QComboBox):
+                w.ensurePolished()
+                fm = w.fontMetrics()
+                widest = max([fm.horizontalAdvance(w.itemText(i)) for i in range(w.count())]
+                             or [0])
+                need = max(need, w.style().sizeFromContents(
+                    QStyle.CT_ComboBox, QStyleOptionComboBox(),
+                    QSize(widest, fm.height()), w).width() + 4)
+        if need > max(_FIELD_SEEN):
+            _FIELD_MIN = need
+            new = field_w()
+            for w in fields:
+                w.setFixedWidth(new)
+            _FIELD_SEEN.intersection_update({new})
+            _FIELD_SEEN.add(new)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not self._sized:                     # now the layouts know their sizes
+            self._sized = True
+            self.ensurePolished()
+            self._fit_fields()
+            self._make_room()
+
+    def _make_room(self):
+        """The right side wide enough for the page list and a page with its fields (they
+        grow with the font); the window too, as far as the screen allows."""
+        self._fit_nav()
+        pages = [self.stack.widget(i) for i in range(self.stack.count())]
+        page = max(p.widget().minimumSizeHint().width() for p in pages
+                   if isinstance(p, QScrollArea) and p.widget() is not None)
+        page += self.stack.style().pixelMetric(QStyle.PM_ScrollBarExtent) + 8
+        right = self.nav.width() + page + self.split.handleWidth()
+        left = max(self.split.widget(0).minimumSizeHint().width(), 700)
+        screen = QApplication.primaryScreen().availableGeometry().width()
+        width = min(left + right + 40, screen - 20)
+        if self.width() < width:
+            self.resize(width, self.height())
+        self.split.setSizes([max(left, self.width() - right), right])
+
     # ── state ──
     def changed(self):
         self.refresh()
 
     def refresh(self):
+        self._save_timer.start()                # restarts: one write after a burst of changes
         self.target.blockSignals(True)
         self.target.setCurrentIndex(self.target.findData(self.cfg["target"]))
         self.target.blockSignals(False)
@@ -1168,6 +1253,9 @@ class CodeGenWindow(QWidget):
             f = it.font()
             f.setBold(on and key not in ("system", "fuses"))
             it.setFont(f)
+        self._fit_nav()
+        if self._sized:
+            self._fit_fields()                  # drop-downs may have got longer entries
         issues = self.cg.check(self.cfg, self.f_cpu)
         html = []
         for lv, t in issues:
@@ -1200,7 +1288,21 @@ class CodeGenWindow(QWidget):
             self._update_preview()
 
     # ── pins ──
+    def _pin_select(self, pin):
+        """A click on the pin itself: it is selected and the Pin page shows its options."""
+        if pin != self.sel:
+            self._pin_name_changed()
+            self.pin_name.clearFocus()
+        self.sel = pin
+        self.view.sel = pin
+        self.view.update()
+        self._pin_page_refresh()
+        self._show_page("pin")
+
     def _pin_menu(self, pin, pos):
+        if pin != self.sel:
+            self._pin_name_changed()            # a typed name goes to the pin it was typed for
+            self.pin_name.clearFocus()          # else the page keeps showing that text
         self.sel = pin
         self.view.sel = pin
         self.view.update()
@@ -1557,22 +1659,22 @@ class CodeGenWindow(QWidget):
         g.setColumnStretch(0, 1)
         g.setVerticalSpacing(5)
         self.pin_func = QComboBox()
-        self.pin_func.setFixedWidth(FIELD_W)
+        self.pin_func.setFixedWidth(field_w())
         self.pin_func.activated.connect(lambda _i: self._pin_func_changed())
         self.pin_name = QLineEdit()
-        self.pin_name.setFixedWidth(FIELD_W)
+        self.pin_name.setFixedWidth(field_w())
         self.pin_name.setPlaceholderText("e.g. LED")
         self.pin_name.setToolTip("A C name: gpio.h gets NAME_high(), NAME_low(), NAME_toggle(), "
                                  "NAME_read(); ADC channels ADC_CH_NAME")
         self.pin_name.editingFinished.connect(self._pin_name_changed)
         self.pin_level = QComboBox()
-        self.pin_level.setFixedWidth(FIELD_W)
+        self.pin_level.setFixedWidth(field_w())
         self.pin_level.addItem("Low", 0)
         self.pin_level.addItem("High", 1)
         self.pin_level.activated.connect(lambda _i: self._pin_opt("level",
                                                                    self.pin_level.currentData()))
         self.pin_sense = QComboBox()
-        self.pin_sense.setFixedWidth(FIELD_W)
+        self.pin_sense.setFixedWidth(field_w())
         for v, t, _ in self.cg.SENSES:
             self.pin_sense.addItem(t, v)
         self.pin_sense.activated.connect(lambda _i: self._pin_opt("sense",
@@ -2237,12 +2339,11 @@ class CodeGenWindow(QWidget):
         hz.setRange(0.001, 10_000_000)
         hz.setValue(1000)
         hz.setSuffix(" Hz")
-        hz.setFixedWidth(FIELD_W - 58)
         b = ui.fixed_button("Fit", lambda: self._fit_timer(n, hz.value()))
-        b.setFixedWidth(54)
-        fl.addWidget(hz)
+        b.setFixedWidth(max(54, b.sizeHint().width()))
+        fl.addWidget(hz, 1)                     # fills the field next to the button
         fl.addWidget(b)
-        fit.setFixedWidth(FIELD_W)
+        fit.setFixedWidth(field_w())
         p._row("Wanted cycle frequency", fit, en=on)
         p.info(lambda c: self.cg.timer_info(c, n, self.f_cpu) if on(c) else "")
         return p
@@ -2431,7 +2532,7 @@ class CodeGenWindow(QWidget):
         row = QHBoxLayout()
         row.addWidget(QLabel("File"))
         self.code_file = QComboBox()
-        self.code_file.setFixedWidth(FIELD_W)
+        self.code_file.setFixedWidth(field_w())
         self.code_file.currentIndexChanged.connect(lambda _i: self._show_code())
         row.addWidget(self.code_file)
         row.addStretch(1)

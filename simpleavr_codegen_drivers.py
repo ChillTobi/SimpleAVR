@@ -14,7 +14,8 @@ import simpleavr_codegen_examples as examples
 
 DRIVERS = (timebase, ssd1306, hd44780, nrf24, ds18b20, rtc, w25q, examples)
 KEYS = tuple(d.KEY for d in DRIVERS)
-timebase.USERS = tuple(d.KEY for d in DRIVERS if d is not timebase)   # they count time with it
+# the drivers that count time with it (the real-time clock does not: it reads its chip)
+timebase.USERS = tuple(d.KEY for d in DRIVERS if d not in (timebase, rtc))
 
 
 def add_defaults(cfg):

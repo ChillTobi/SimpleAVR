@@ -14,7 +14,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QGridLayout, QLabel, QComboBo
                              QCheckBox, QMenu)
 
 import simpleavr_codegen_dx as dx
-from simpleavr_codegen_ui import CodeGenWindow, Page, FIELD_W, swatch
+from simpleavr_codegen_ui import CodeGenWindow, Page, field_w, swatch
 
 _COL = {"usart": "uart", "spi": "spi", "twi": "i2c", "tca": "timer", "tcb": "timer",
         "tcd": "timer", "tce": "timer", "tcf": "timer", "ac": "analog", "zcd": "analog", "op": "analog", "lut": "logic"}
@@ -67,7 +67,7 @@ class DxCodeGenWindow(CodeGenWindow):
 
     def __init__(self, main, settings):
         super().__init__(main, settings)
-        self.target.setFixedWidth(FIELD_W + 110)     # 'AVR DB, 64 pins (TQFP / VQFN)'
+        self.target.setFixedWidth(field_w())     # 'AVR DB, 64 pins (TQFP / VQFN)'
 
     def lang(self):
         return "c"                              # C only (an assembler project gets C files)
@@ -145,6 +145,9 @@ class DxCodeGenWindow(CodeGenWindow):
 
     # ── pins ──
     def _pin_menu(self, pin, pos):
+        if pin != self.sel:
+            self._pin_name_changed()            # a typed name goes to the pin it was typed for
+            self.pin_name.clearFocus()          # else the page keeps showing that text
         self.sel = pin
         self.view.sel = pin
         self.view.update()
@@ -234,7 +237,7 @@ class DxCodeGenWindow(CodeGenWindow):
         for r, (lab, wid) in enumerate((("Function", self.pin_func), ("Name", self.pin_name),
                                         ("Output starts", self.pin_level),
                                         ("Interrupt on", self.pin_sense))):
-            wid.setFixedWidth(FIELD_W)
+            wid.setFixedWidth(field_w())
             lb = QLabel(lab)
             g.addWidget(lb, r, 0)
             g.addWidget(wid, r, 1, Qt.AlignRight)

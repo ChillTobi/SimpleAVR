@@ -649,7 +649,7 @@ def default_config(target="mkrwifi1010"):
                 "filter": False, "drive": False} for p in io_pins(target)}
     cfg = {
         "version": 1, "arch": ARCH, "target": target, "pins": pins,
-        "system": {"clock": "dfll", "f_cpu": 48_000_000, "systick": True, "wdt": "off",
+        "system": {"clock": "dfll", "f_cpu": 48_000_000, "systick": False, "wdt": "off",
                    "wdt_period": 9, "main": True, "headers": "auto", "found_headers": None,
                    "xosc_hz": 12_000_000, "xosc_xtal": True, "sleep": "idle0",
                    "bod": "keep", "bod_level": 39, "bod_hyst": True, "power_save": False,

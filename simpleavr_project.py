@@ -630,6 +630,98 @@ class Project:
             return [tool(tc, "avr-size"), "-C", "--mcu=" + self.mmcu(cfg), elf]
         return [tool(tc, "avr-size"), "-A", elf]
 
+    MAKEFILE_MARK = "# Makefile written by SimpleAVR"
+
+    def makefile_path(self, cfg):
+        return os.path.join(self.out_dir(cfg), "Makefile")
+
+    def makefile_text(self, cfg, tc):
+        """A make file with the commands of a full build of one configuration (what Studio
+        keeps in <Config>/Makefile); run it in that folder."""
+        out = self.out_dir(cfg)
+
+        def rel(p):
+            return os.path.relpath(p, out).replace("\\", "/").replace(" ", "\\ ")
+
+        def cmd(argv):
+            return subprocess.list2cmdline(argv)
+
+        objs = [self.object_for(cfg, s) for s in self.sources]
+        elf = self.output(cfg, ".elf")
+        lines = [self.MAKEFILE_MARK + " (not by Studio); rewritten with every build.",
+                 f"# {self.name}  {cfg}  {self.device}", "", ".PHONY: all clean", ""]
+        exts = [".elf", ".hex", ".lss"] + ([".bin"] if self.arm else [".eep"])
+        lines += ["all: " + " ".join(rel(self.output(cfg, e)) for e in exts), ""]
+        for src, obj in zip(self.sources, objs):
+            dep = os.path.splitext(obj)[0] + ".d"
+            lines += [f"{rel(obj)}: {rel(src)}",
+                      "\t" + cmd(self.compile_argv(cfg, tc, src, obj, dep)), ""]
+        gcc = tool(tc, self.prefix + "gcc")
+        link = [gcc, "-o", elf] + objs + ["-Wl,-Map=" + self.output(cfg, ".map")] + \
+            self.link_flags(cfg) + self.device_flags(cfg, tc)
+        lines += [f"{rel(elf)}: " + " ".join(rel(o) for o in objs), "\t" + cmd(link), ""]
+        objcopy = tool(tc, self.prefix + "objcopy")
+        lines += [f"{rel(self.output(cfg, '.hex'))}: {rel(elf)}",
+                  "\t" + cmd([objcopy, "-O", "ihex", "-R", ".eeprom", "-R", ".fuse", "-R",
+                             ".lock", "-R", ".signature", "-R", ".user_signatures", elf,
+                             self.output(cfg, ".hex")]), ""]
+        if self.arm:
+            lines += [f"{rel(self.output(cfg, '.bin'))}: {rel(elf)}",
+                      "\t" + cmd([objcopy, "-O", "binary", elf, self.output(cfg, ".bin")]), ""]
+        else:
+            lines += [f"{rel(self.output(cfg, '.eep'))}: {rel(elf)}",
+                      "\t" + cmd([objcopy, "-j", ".eeprom",
+                                 "--set-section-flags=.eeprom=alloc,load",
+                                 "--change-section-lma", ".eeprom=0", "--no-change-warnings",
+                                 "-O", "ihex", elf, self.output(cfg, ".eep")]), ""]
+        lines += [f"{rel(self.output(cfg, '.lss'))}: {rel(elf)}",
+                  "\t" + cmd([tool(tc, self.prefix + "objdump"), "-h", "-S", elf]) +
+                  " > " + rel(self.output(cfg, ".lss")), ""]
+        dead = objs + [os.path.splitext(o)[0] + ".d" for o in objs] + \
+            [self.output(cfg, e) for e in (".elf", ".hex", ".eep", ".lss", ".map", ".bin")]
+        lines += ["clean:", "\trm -f " + " ".join(rel(f) for f in dead), ""]
+        lines += ["-include " + rel(os.path.splitext(o)[0] + ".d") for o in objs]
+        return "\n".join(lines) + "\n"
+
+    def write_makefile(self, cfg, tc):
+        """Write <Config>/Makefile, but never over a make file that is not ours (Studio's)."""
+        path = self.makefile_path(cfg)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                if not f.read(200).startswith(self.MAKEFILE_MARK):
+                    return
+        os.makedirs(self.out_dir(cfg), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(self.makefile_text(cfg, tc))
+
+    _LD_CACHE = {}
+
+    def default_linker_script(self, cfg, tc):
+        """The linker script avr-ld uses when the project has none ('' if unknown)."""
+        if self.arm:
+            return ""
+        key = (tc, tuple(self.device_flags(cfg, tc)))
+        if key not in Project._LD_CACHE:
+            found = ""
+            try:
+                r = subprocess.run([tool(tc, self.prefix + "gcc")] + self.device_flags(cfg, tc) +
+                                   ["-Wl,--verbose", "-nostartfiles", "-nostdlib", "-x", "c", "-",
+                                    "-o", os.devnull], input="int main(void){return 0;}",
+                                   capture_output=True, text=True, timeout=20)
+                m = re.search(r"opened script file (.+)", r.stdout + r.stderr)
+                if m and os.path.isfile(m.group(1).strip()):
+                    found = os.path.normpath(m.group(1).strip())
+            except (OSError, subprocess.SubprocessError):
+                pass
+            Project._LD_CACHE[key] = found
+        return Project._LD_CACHE[key]
+
+    def output_files(self, cfg):
+        """The results of a build that exist: elf, hex, eep, lss, map, srec, bin."""
+        files = [self.output(cfg, e) for e in (".elf", ".hex", ".eep", ".lss", ".map",
+                                               ".srec", ".bin")]
+        return [f for f in files if os.path.isfile(f)]
+
     def clean_files(self, cfg):
         files = [self.object_for(cfg, s) for s in self.sources]
         files += [os.path.splitext(o)[0] + ".d" for o in files]
@@ -1371,6 +1463,37 @@ def _rename_in_solution(sln, old_path, new_path, new_name):
     if new != text:
         with open(sln, "wb") as f:
             f.write((b"\xef\xbb\xbf" if bom else b"") + new.encode("utf-8"))
+
+
+def remove_from_solution(sln, cproj):
+    """Takes the project's entry (and its GUID's lines) out of the .atsln; returns the
+    projects that are left in it."""
+    try:
+        raw = open(sln, "rb").read()
+    except OSError:
+        return solution_projects(sln)
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig", errors="replace")
+    base = os.path.dirname(sln)
+    want = os.path.normcase(os.path.normpath(cproj))
+    block = re.compile(r'Project\("[^"]*"\)\s*=\s*"[^"]*",\s*"([^"]+\.cproj)",\s*"(\{[^}]+\})"'
+                       r'.*?\r?\nEndProject[^\n]*\n', re.S)
+    guids = []
+
+    def drop(m):
+        p = os.path.normcase(os.path.normpath(os.path.join(base, m.group(1))))
+        if p != want:
+            return m.group(0)
+        guids.append(m.group(2))
+        return ""
+    new = block.sub(drop, text)
+    for g in guids:
+        new = "".join(ln for ln in new.splitlines(True) if g not in ln)
+    if new != text:
+        with open(sln, "wb") as f:
+            f.write((b"\xef\xbb\xbf" if bom else b"") + new.encode("utf-8"))
+    return [p for p in solution_projects(sln)
+            if os.path.normcase(os.path.normpath(p)) != want]
 
 
 def project_from_solution(path):

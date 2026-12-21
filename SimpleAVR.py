@@ -38,14 +38,15 @@ look).
 Usage:  python SimpleAVR.py [project.cproj | solution.atsln]
 """
 
-import sys, os, json, re, datetime, traceback, ctypes, shlex, shutil, time, threading
+import sys, os, json, re, glob, datetime, traceback, ctypes, shlex, shutil, time, threading
 import platform as sys_platform
 
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QToolBar, QAction, QLabel, QComboBox,
     QPlainTextEdit, QTextEdit, QTabWidget, QTreeWidgetItem, QHBoxLayout,
     QVBoxLayout, QFormLayout, QGridLayout, QLineEdit, QSpinBox, QCheckBox, QFileDialog,
-    QMessageBox, QDialog, QMenu, QAbstractItemView, QGroupBox, QInputDialog, QDockWidget)
+    QMessageBox, QDialog, QMenu, QAbstractItemView, QGroupBox, QInputDialog, QDockWidget,
+    QScrollArea, QFrame)
 from PyQt5.QtCore import (Qt, QPointF, QRectF, QSize, QTimer, QObject, QEvent, QProcess,
                           QLocale, QFileSystemWatcher, pyqtSignal)
 from PyQt5.QtGui import (QPainter, QPen, QColor, QTextCharFormat, QTextCursor, QTextFormat,
@@ -61,6 +62,7 @@ from simpleavr_ui import (ICON_ACCENT, ICON_GREEN, COLOR_ERROR, COLOR_WARNING, C
 import simpleavr_sim as sim
 import simpleavr_lsp as lsp
 import simpleavr_dialogs as dialogs
+import simpleavr_hexview as hexview
 from simpleavr_editor import CodeEditor, FindBar, Diag
 from simpleavr_debug import DebugSession, norm_path
 from simpleavr_mi import c_quote
@@ -634,6 +636,7 @@ class MainWindow(QMainWindow):
         self.lang_diags = {}                # norm path -> [Diag] of the language service
         self.build_diags = {}               # norm path -> [Diag] of the last build
         self.views = {}                     # norm path -> CodeEditor
+        self.hex_windows = {}               # norm path -> HexWindow
         self.own_saves = {}                 # norm path -> time of our own save
         self.bps = {}                       # (norm path, line) -> gdb number or None
         self.bp_paths = {}                  # norm path -> path as written
@@ -723,6 +726,7 @@ class MainWindow(QMainWindow):
         self.files.customContextMenuRequested.connect(self._files_menu)
         self.size_label = QLabel()
         self.size_label.setFont(mono_font(9))
+        self.size_label.setWordWrap(True)       # a long text must not widen the panel
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(4, 4, 4, 4)
@@ -775,7 +779,13 @@ class MainWindow(QMainWindow):
         self.sim_inner = None
         self.pins = PinView()
         self.adc_spins = []
-        self.dock_sim = self._dock("Simulator", self.sim_outer, Qt.RightDockWidgetArea)
+        # in a scroll area: the pins and ADC rows must not set the minimum width of the
+        # whole right column (it could not be made narrower or moved then)
+        sim_scroll = QScrollArea()
+        sim_scroll.setWidgetResizable(True)
+        sim_scroll.setFrameShape(QFrame.NoFrame)
+        sim_scroll.setWidget(self.sim_outer)
+        self.dock_sim = self._dock("Simulator", sim_scroll, Qt.RightDockWidgetArea)
         self.tabifyDockWidget(self.dock_stack, self.dock_sim)
         self.dock_stack.raise_()
 
@@ -921,6 +931,8 @@ class MainWindow(QMainWindow):
         A = self._act
         self.a_new = A("New project", self.new_project, "Ctrl+Shift+N", "new")
         self.a_open = A("Open project", self.choose_project, "Ctrl+O", "open")
+        self.a_close_project = A("Close project", self.close_project)
+        self.a_delete_project = A("Delete project", self.delete_project)
         self.a_save = A("Save", self.save_current, "Ctrl+S", "save")
         self.a_save_all = A("Save all", self.save_all, "Ctrl+Shift+S", "save_all")
         self.a_undo = A("Undo", lambda: self._view_call("undo"), None, "undo",
@@ -952,6 +964,7 @@ class MainWindow(QMainWindow):
                            "Build if needed, erase the chip, program and verify the flash")
         self.a_erase = A("Erase chip", self.erase, None, "erase")
         self.a_fuses = A("Fuses", self.fuses_dialog, None, "fuses")
+        self.a_read_eeprom = A("Read EEPROM", self.read_eeprom, None, "fuses")
         self.a_info = A("Device info", self.device_info, None, "info")
         self.a_burn_boot = A("Burn bootloader", self.burn_bootloader, None, None,
                              "Write a bootloader (.hex) with the programmer and set the "
@@ -1023,6 +1036,8 @@ class MainWindow(QMainWindow):
         m = menu("File", [self.a_new, self.a_open])
         self.recent_menu = m.addMenu("Recent projects")
         self.recent_menu.aboutToShow.connect(self._fill_recent)
+        m.addAction(self.a_close_project)
+        m.addAction(self.a_delete_project)
         for a in (None, self.a_save, self.a_save_all, None, self.a_external, None,
                   self.a_settings, None, self.a_exit):
             m.addSeparator() if a is None else m.addAction(a)
@@ -1051,7 +1066,8 @@ class MainWindow(QMainWindow):
         menu("Project", [self.a_add_new, self.a_add_existing, None, self.a_properties,
                          self.a_packs])
         menu("Build", [self.a_build, self.a_rebuild, self.a_clean])
-        menu("Program", [self.a_program, self.a_erase, self.a_fuses, self.a_info, None,
+        menu("Program", [self.a_program, self.a_erase, self.a_fuses, self.a_read_eeprom,
+                         self.a_info, None,
                          self.a_burn_boot, None, self.a_arduinoprog, None, self.a_dw_on,
                          self.a_dw_off])
         menu("Debug", [self.a_debug, self.a_pause, self.a_stop, self.a_restart, None,
@@ -1077,7 +1093,7 @@ class MainWindow(QMainWindow):
             tb.addAction(a)
         tb.addSeparator()
         tb.addWidget(self.prog_combo)
-        for a in (self.a_program, self.a_erase, self.a_fuses, self.a_info):
+        for a in (self.a_program, self.a_erase, self.a_fuses, self.a_read_eeprom, self.a_info):
             tb.addAction(a)
         tb.addAction(self.a_terminal)
         tb.addAction(self.a_scope)
@@ -1114,14 +1130,16 @@ class MainWindow(QMainWindow):
             a.setEnabled(has and not busy)
         # the Dragon belongs to the debug session while it runs
         usb_free = sess is None or sess.target != "dragon"
-        for a in (self.a_program, self.a_erase, self.a_fuses, self.a_info, self.a_burn_boot,
+        for a in (self.a_program, self.a_erase, self.a_fuses, self.a_read_eeprom, self.a_info,
+                  self.a_burn_boot,
                   self.a_dw_on, self.a_dw_off):
             a.setEnabled(has and not busy and usb_free)
         if has and self.project.arm:                # AVR fuses, AVR bootloaders, debugWIRE
             for a in (self.a_fuses, self.a_burn_boot, self.a_dw_on, self.a_dw_off):
                 a.setEnabled(False)
-        for a in (self.a_add_new, self.a_add_existing):
+        for a in (self.a_add_new, self.a_add_existing, self.a_close_project):
             a.setEnabled(has)
+        self.a_delete_project.setEnabled(has and not busy)
         self.a_codegen.setEnabled(has and self._codegen_knows(self.project.device))
         self.a_properties.setEnabled(has and not busy and sess is None)
         self.prog_combo.setEnabled(has and not busy and sess is None)
@@ -1275,6 +1293,100 @@ class MainWindow(QMainWindow):
                 self.open_file(f)
         save_settings(self.s)
 
+    def close_project(self):
+        """Leaves the project (and its solution) without opening another one."""
+        if self.project is None:
+            return False
+        if self.session is not None:
+            self.debug_stop()
+        if not self._maybe_save_all():
+            return False
+        self._save_project_state()
+        self._clear_project()
+        self.s["last_project"] = ""
+        save_settings(self.s)
+        return True
+
+    def _clear_project(self):
+        """No project loaded: the windows, panels and actions as at the start."""
+        for i in reversed(range(self.tabs.count())):
+            self._close_tab(i, ask=False)
+        self.bps.clear()
+        self.bp_paths.clear()
+        self.lang_diags.clear()
+        self.build_diags.clear()
+        self.project = None
+        self.solution = None
+        self.watches = []
+        self._fill_watches()
+        self.cfg_combo.blockSignals(True)
+        self.cfg_combo.clear()
+        self.cfg_combo.blockSignals(False)
+        self.files.clear()
+        self.log_build.clear()
+        if self.codegen_win is not None:
+            self.codegen_win.shutdown()
+            self.codegen_win = None
+        self.setWindowTitle(APP_NAME)
+        self._start_lang()                  # stops the language server
+        self._fill_prog_combo()
+        self._build_sim_panel()
+        self._build_io_tree()
+        self._update_target_info()
+        self._show_size()
+        self._update_actions()
+
+    def delete_project(self, path=None):
+        """Deletes the project's folder from the disk (after asking), and its entry from the
+        solution; the solution too when it has no other project."""
+        if path is not None and (self.project is None
+                                 or norm_path(path) != norm_path(self.project.path)):
+            self._activate_project(path)
+        if self.project is None or (path is not None and
+                                    norm_path(path) != norm_path(self.project.path)):
+            return
+        prj = self.project
+        folder = os.path.normpath(prj.dir)
+        sln = self.solution
+        drive_root = os.path.splitdrive(folder)[1] in ("", "\\", "/")
+        if drive_root or os.path.normcase(folder) == os.path.normcase(
+                os.path.normpath(os.path.expanduser("~"))):
+            QMessageBox.warning(self, APP_NAME, f"Not deleting {folder}: it is not a project "
+                                "folder of its own.")
+            return
+        box = QMessageBox(QMessageBox.Warning, "Delete project",
+                          f"Delete the project {prj.name} from the disk?\n\n"
+                          f"The folder {folder} and everything in it is deleted. This cannot "
+                          "be undone.", QMessageBox.NoButton, self)
+        yes = box.addButton("Delete", QMessageBox.DestructiveRole)
+        no = box.addButton("Cancel", QMessageBox.RejectRole)
+        box.setDefaultButton(no)
+        box.exec_()
+        if box.clickedButton() is not yes:
+            return
+        old_path = prj.path
+        if not self.close_project():
+            return
+        errors = []
+        shutil.rmtree(folder, onerror=lambda f, p, e: errors.append(p))
+        if os.path.exists(folder):
+            QMessageBox.warning(self, APP_NAME, f"Could not delete everything in {folder} "
+                                f"(in use?): {errors[0] if errors else ''}")
+        if sln and os.path.exists(sln):
+            left = proj.remove_from_solution(sln, old_path)
+            if not left:
+                try:
+                    os.remove(sln)
+                    sln_dir = os.path.dirname(sln)
+                    if not os.listdir(sln_dir):
+                        os.rmdir(sln_dir)
+                except OSError:
+                    pass
+        key = norm_path(old_path)
+        self.s.get("projects", {}).pop(key, None)
+        self.s["recent"] = [p for p in self.s.get("recent", []) if norm_path(p) != key]
+        save_settings(self.s)
+
     def _project_changed(self):
         """After the project was opened or its .cproj changed."""
         prj = self.project
@@ -1350,7 +1462,7 @@ class MainWindow(QMainWindow):
             root = self._project_item(other, active)
             (top.addChild if top else self.files.addTopLevelItem)(root)
             for it in self._tree_items_of(root):       # folders open (once in the tree)
-                if it.data(0, Qt.UserRole + 1) == "folder":
+                if it.data(0, Qt.UserRole + 1) in ("folder", "group"):
                     it.setExpanded(True)
             root.setExpanded(active if first else (active or norm_path(p) in
                                                    {norm_path(x) for x in expanded}))
@@ -1383,12 +1495,30 @@ class MainWindow(QMainWindow):
             f = root.font(0)
             f.setBold(True)
             root.setFont(0, f)
-        folders = {"": root}
+        # the files sit in three groups (source, header, other); a group keeps the real
+        # sub folders of its files, folders without any file stay directly under the project
+        folders = {}
+        groups = {}
 
-        def folder(rel):
-            if rel in folders:
-                return folders[rel]
-            parent = folder(os.path.dirname(rel))
+        def group(kind):
+            if kind not in groups:
+                it = QTreeWidgetItem([{"src": "Source files", "hdr": "Header files",
+                                       "bld": "Build files",
+                                       "oth": "Other files"}[kind]])
+                it.setIcon(0, icon("open"))
+                it.setData(0, Qt.UserRole, prj.dir)
+                it.setData(0, Qt.UserRole + 1, "group")
+                it.setData(0, Qt.UserRole + 2, prj.path)
+                groups[kind] = it
+                folders[(kind, "")] = it
+            return groups[kind]
+
+        def folder(kind, rel):
+            key = (kind, rel)
+            if key in folders:
+                return folders[key]
+            parent = folder(kind, os.path.dirname(rel)) if os.path.dirname(rel) \
+                else (group(kind) if kind else root)
             it = QTreeWidgetItem([os.path.basename(rel)])
             it.setIcon(0, icon("open"))
             it.setData(0, Qt.UserRole + 1, "folder")
@@ -1396,18 +1526,70 @@ class MainWindow(QMainWindow):
             it.setData(0, Qt.UserRole + 2, prj.path)
             parent.addChild(it)
             it.setExpanded(True)
-            folders[rel] = it
+            folders[key] = it
             return it
-        for f in prj.folders:
-            if f and not f.startswith(".."):
-                folder(f.replace("\\", os.sep))
-        for f in sorted(prj.files, key=lambda p: (os.path.dirname(p).lower(),
-                                                  os.path.splitext(p)[1] not in proj.HEADER_EXT,
-                                                  os.path.basename(p).lower())):
-            rel = os.path.relpath(f, prj.dir)
+
+        def kind_of(f):
+            ext = os.path.splitext(f)[1]
+            base = os.path.basename(f).lower()
+            if ext.lower() in (".ld", ".mk", ".xn") or base.startswith("makefile"):
+                return "bld"                           # linker script, make file
+            return "hdr" if ext in proj.HEADER_EXT else \
+                "src" if ext in proj.SOURCE_EXT else "oth"
+
+        # the make files of the configurations and the linker script of the linker flags
+        # are shown as well, even when the project file does not list them
+        files = list(prj.files)
+        have = {norm_path(f) for f in files}
+        extra = [os.path.join(prj.dir, "Makefile")]
+        extra += [os.path.join(prj.dir, c, "Makefile") for c in prj.config_names()]
+        for c in prj.config_names():
+            try:
+                flags = prj.setting(c, "avrgcc.linker.miscellaneous.LinkerFlags") or \
+                    prj.setting(c, "armgcc.linker.miscellaneous.LinkerFlags") or ""
+            except Exception:
+                flags = ""
+            for t in re.findall(r"(?:^|[\s,])-T\s*([^\s,]+)", flags):
+                extra.append(os.path.normpath(os.path.join(prj.dir, t.strip('"'))))
+        extra += sorted(glob.glob(os.path.join(prj.dir, "eeprom_read_*.eep")))
+        for f in extra:
+            if os.path.isfile(f) and norm_path(f) not in have:
+                have.add(norm_path(f))
+                files.append(f)
+        cfg = self.cfg() if active else (prj.config_names() or ["Debug"])[0]
+        if active and not any(f.lower().endswith(".ld") for f in files):
+            dflt = prj.default_linker_script(cfg, self.toolchain())
+            if dflt and norm_path(dflt) not in have:    # the script the linker uses itself
+                have.add(norm_path(dflt))
+                files.append(dflt)
+
+        used = set()                                   # folders that hold a file
+        rels = {}
+        for f in files:
+            try:
+                rel = os.path.relpath(f, prj.dir)
+            except ValueError:                          # on another drive
+                rel = os.path.join("..", os.path.basename(f))
+            rels[f] = rel
             d = os.path.dirname(rel)
-            parent = folder(d) if d and not d.startswith("..") else root
-            it = QTreeWidgetItem([os.path.basename(f) if parent is not root or not d else rel])
+            while d and not d.startswith(".."):
+                used.add(d)
+                d = os.path.dirname(d)
+        for f in prj.folders:
+            f = f.replace("\\", os.sep)
+            if f and not f.startswith("..") and f not in used:
+                folder("", f)
+        for f in sorted(files, key=lambda p: (os.path.dirname(p).lower(),
+                                              os.path.basename(p).lower())):
+            rel = rels[f]
+            d = os.path.dirname(rel)
+            k = kind_of(f)
+            parent = folder(k, d) if d and not d.startswith("..") else group(k)
+            name = os.path.basename(f) if parent is not group(k) or not d \
+                or rel.startswith("..") else rel
+            if k == "bld" and rel.startswith(".."):     # the linker's own script
+                name += "  (default of the linker)"
+            it = QTreeWidgetItem([name])
             it.setData(0, Qt.UserRole, f)
             it.setData(0, Qt.UserRole + 1, "file")
             it.setData(0, Qt.UserRole + 2, prj.path)
@@ -1415,6 +1597,27 @@ class MainWindow(QMainWindow):
             if not os.path.exists(f):
                 it.setForeground(0, QColor(COLOR_ERROR))
             parent.addChild(it)
+        for k in ("src", "hdr", "bld", "oth"):          # groups after the empty folders
+            if k in groups:
+                root.addChild(groups[k])
+                groups[k].setExpanded(True)
+        outs = prj.output_files(cfg)                    # the results of the build
+        if outs:
+            og = QTreeWidgetItem([f"Output ({cfg})"])
+            og.setIcon(0, icon("open"))
+            og.setData(0, Qt.UserRole, prj.out_dir(cfg))
+            og.setData(0, Qt.UserRole + 1, "group")
+            og.setData(0, Qt.UserRole + 2, prj.path)
+            for f in outs:
+                it = QTreeWidgetItem([os.path.basename(f)])
+                it.setData(0, Qt.UserRole, f)
+                text = os.path.splitext(f)[1] in (".hex", ".eep", ".lss", ".map", ".srec")
+                it.setData(0, Qt.UserRole + 1, "file" if text else "outfile")
+                it.setData(0, Qt.UserRole + 2, prj.path)
+                it.setToolTip(0, f)
+                og.addChild(it)
+            root.addChild(og)
+            og.setExpanded(True)
         return root
 
     def _file_item_activated(self, it, _col=0):
@@ -1434,22 +1637,37 @@ class MainWindow(QMainWindow):
         if kind == "solution":
             m.addAction("Show in Explorer", lambda: self._explore(self.solution))
             m.addSeparator()
+            m.addAction("Close project", self.close_project)
+            m.addAction("Delete project", self.delete_project)
+            m.addSeparator()
             props()
+        elif kind == "outfile":
+            path = it.data(0, Qt.UserRole)
+            m.addAction("Show in Explorer", lambda: self._explore(path))
         elif kind == "file":
             path = it.data(0, Qt.UserRole)
-            m.addAction("Open", lambda: self.open_file(path))
-            if active:
+            if os.path.splitext(path)[1].lower() in (".hex", ".eep"):
+                m.addAction("Open in hex viewer", lambda: self.open_hex(path))
+                m.addAction("Open as text", lambda: self.open_file(path, as_text=True))
+            else:
+                m.addAction("Open", lambda: self.open_file(path))
+            if active and norm_path(path) in {norm_path(f) for f in self.project.files}:
                 m.addAction("Rename", lambda: self.rename_file(path))
                 m.addAction("Remove from project", lambda: self.remove_file(path))
             m.addSeparator()
             m.addAction("Show in Explorer", lambda: self._explore(path))
             if active:
                 m.addSeparator()
+                m.addAction("Close project", self.close_project)
+                m.addAction("Delete project", self.delete_project)
+                m.addSeparator()
                 props()
         elif not active:
             m.addAction("Set as active project", lambda: self._activate_project(owner))
             m.addSeparator()
             m.addAction("Show in Explorer", lambda: self._explore(owner))
+            m.addSeparator()
+            m.addAction("Delete project", lambda: self.delete_project(owner))
             m.addSeparator()
             m.addAction(icon("properties"), "Project properties",
                         lambda: (self._activate_project(owner),
@@ -1459,6 +1677,9 @@ class MainWindow(QMainWindow):
             where = it.data(0, Qt.UserRole) if kind == "folder" else self.project.dir
             m.addAction(icon("add_file"), "Add new file", lambda: self.add_new_file(where))
             m.addAction("Add existing file", lambda: self.add_existing_file(where))
+            m.addSeparator()
+            m.addAction("Close project", self.close_project)
+            m.addAction("Delete project", self.delete_project)
             m.addSeparator()
             props()
         m.exec_(self.files.viewport().mapToGlobal(pos))
@@ -1486,6 +1707,7 @@ class MainWindow(QMainWindow):
         st["open_files"] = [self.tabs.widget(i).path for i in range(self.tabs.count())]
 
     def _cfg_changed(self, _):
+        self._fill_files()
         self._show_size()
         self._update_target_info()
         self._start_lang()
@@ -1981,9 +2203,37 @@ class MainWindow(QMainWindow):
         ed.setTabStopDistance(4 * ed.fontMetrics().horizontalAdvance(" "))
         ed._update_margin()
 
-    def open_file(self, path, line=None, col=0):
+    def open_hex(self, path):
+        """A .hex / .eep file in the hex viewer (its own window, one per file)."""
+        if not os.path.isfile(path):
+            self.statusBar().showMessage(f"File not found: {path}", 5000)
+            return None
+        key = norm_path(path)
+        win = self.hex_windows.get(key)
+        if win is None:
+            base = size = 0
+            what = ""
+            dev = self.device()
+            if dev is not None and self.project is not None and \
+                    norm_path(path).startswith(norm_path(self.project.dir)):
+                if path.lower().endswith(".eep"):
+                    size, what = dev.eeprom_size, f"EEPROM of the {dev.name}:"
+                else:
+                    size, what = dev.flash_size, f"Flash of the {dev.name}:"
+                    base = dev.flash_start if self.project.arm else 0
+            win = hexview.HexWindow(path, self, base, size or 0, what)
+            win.finished.connect(lambda _r, k=key: self.hex_windows.pop(k, None))
+            self.hex_windows[key] = win
+        win.show()
+        win.raise_()
+        win.activateWindow()
+        return win
+
+    def open_file(self, path, line=None, col=0, as_text=False):
         if not path:
             return None
+        if not as_text and os.path.splitext(path)[1].lower() in (".hex", ".eep"):
+            return self.open_hex(path)
         key = norm_path(path)
         view = self.views.get(key)
         if view is None:
@@ -2284,6 +2534,7 @@ class MainWindow(QMainWindow):
                            f"{datetime.datetime.now():%H:%M:%S}", "step")
         try:
             steps = self.project.build_steps(cfg, tc, rebuild)
+            self.project.write_makefile(cfg, tc)
         except (OSError, proj.ProjectError) as e:
             self.log_build.add(str(e), "error")
             return
@@ -2349,6 +2600,7 @@ class MainWindow(QMainWindow):
                 self.log_build.add(f"Build failed: {_n(errors, 'error')}, "
                                    f"{_n(warnings, 'warning')}", "error")
             self._show_size()
+            self._fill_files()                          # the new results and make file
             then, self.after_build = self.after_build, None
             self._update_actions()
             if ok and then:
@@ -3120,6 +3372,34 @@ class MainWindow(QMainWindow):
             if callback:
                 callback(vals)
         self._atprogram(["read", "-fs", "--format", "hex"], "Read fuses", done)
+
+    def read_eeprom(self):
+        """Read the EEPROM of the chip into <project>/eeprom_read_NN.eep and show it in the
+        hex viewer (a new number each time, nothing is overwritten)."""
+        if self.project is None:
+            return
+        dev = self.device()
+        if dev is not None and not dev.eeprom_size:
+            QMessageBox.information(self, "Read EEPROM", f"The {self.project.device} has no "
+                                    "EEPROM.")
+            return
+        if self._boot() is not None or self._ftdi():
+            QMessageBox.information(self, "Read EEPROM", "Reading the EEPROM needs a "
+                                    "programmer of Atmel (Atmel-ICE, Dragon, ...) through "
+                                    "atprogram. A bootloader and the FtdiDebugger cannot do "
+                                    "it yet.")
+            return
+        n = 1
+        while os.path.exists(os.path.join(self.project.dir, f"eeprom_read_{n:02d}.eep")):
+            n += 1
+        path = os.path.join(self.project.dir, f"eeprom_read_{n:02d}.eep")
+
+        def done(ok, out):
+            if ok and os.path.isfile(path):
+                self.log_prog.add(f"EEPROM saved as {os.path.basename(path)}", "ok")
+                self._fill_files()
+                self.open_hex(path)
+        self._atprogram(["read", "-ee", "-f", path, "--format", "hex"], "Read EEPROM", done)
 
     def write_fuses(self, vals):
         v = "".join(f"{x:02X}" for x in vals)

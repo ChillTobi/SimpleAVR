@@ -16,7 +16,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QGridLayout, QLabel, QComboBo
 
 import simpleavr_codegen_mega as mg
 import simpleavr_ui as ui
-from simpleavr_codegen_ui import CodeGenWindow, Page, FIELD_W, swatch
+from simpleavr_codegen_ui import CodeGenWindow, Page, field_w, swatch
 
 PAGES = ((("pin", "Pin", None), ("system", "System", "#a0a0a0"), ("fuses", "Fuses", "clock")) +
          tuple((f"usart{n}", f"USART{n}", "uart") for n in range(4)) +
@@ -77,7 +77,7 @@ class MegaCodeGenWindow(CodeGenWindow):
 
     def __init__(self, main, settings):
         super().__init__(main, settings)
-        self.target.setFixedWidth(FIELD_W + 110)    # 'ATmega1284P, TQFP-44 / QFN-44'
+        self.target.setFixedWidth(field_w())    # 'ATmega1284P, TQFP-44 / QFN-44'
 
     @property
     def f_cpu(self):
@@ -172,6 +172,9 @@ class MegaCodeGenWindow(CodeGenWindow):
         return out
 
     def _pin_menu(self, pin, pos):
+        if pin != self.sel:
+            self._pin_name_changed()            # a typed name goes to the pin it was typed for
+            self.pin_name.clearFocus()          # else the page keeps showing that text
         self.sel = pin
         self.view.sel = pin
         self.view.update()
@@ -257,7 +260,7 @@ class MegaCodeGenWindow(CodeGenWindow):
         for r, (lab, wid) in enumerate((("Function", self.pin_func), ("Name", self.pin_name),
                                         ("Output starts", self.pin_level),
                                         ("Interrupt on", self.pin_sense))):
-            wid.setFixedWidth(FIELD_W)
+            wid.setFixedWidth(field_w())
             lb = QLabel(lab)
             g.addWidget(lb, r, 0)
             g.addWidget(wid, r, 1, Qt.AlignRight)

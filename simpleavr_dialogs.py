@@ -12,8 +12,8 @@ from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QGr
                              QGroupBox, QLabel, QLineEdit, QComboBox, QCheckBox, QSpinBox,
                              QPlainTextEdit, QScrollArea, QWidget, QTabWidget, QTreeWidget,
                              QTreeWidgetItem, QFileDialog, QMessageBox, QCompleter,
-                             QAbstractItemView)
-from PyQt5.QtCore import Qt, pyqtSignal, QObject
+                             QAbstractItemView, QDoubleSpinBox, QStyle, QStyleOptionSpinBox)
+from PyQt5.QtCore import Qt, pyqtSignal, QObject, QLocale, QEvent, QSize
 
 import simpleavr_devices as devices
 import simpleavr_project as proj
@@ -21,10 +21,58 @@ import simpleavr_boot as bootmod
 from simpleavr_ui import fixed_button, button_row, mono_font, COLOR_WARNING, COLOR_ERROR
 
 
+class _SpinFit(QObject):
+    """Sets the width when the spin box is first shown: the font and the style sheet (frame,
+    padding, arrows) are applied by then, so the widest text really fits."""
+
+    def __init__(self, spin, widest_text):
+        super().__init__(spin)
+        self.text = widest_text
+        spin.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Show:
+            obj.ensurePolished()
+            opt = QStyleOptionSpinBox()
+            text_w = obj.fontMetrics().horizontalAdvance(self.text)
+            w = obj.style().sizeFromContents(
+                QStyle.CT_SpinBox, opt, QSize(text_w, obj.fontMetrics().height()), obj).width()
+            obj.setFixedWidth(max(w, text_w + 44) + 8)
+            obj.removeEventFilter(self)
+        return False
+
+
 def fit_spin(spin, widest_text):
     """A spin box exactly as wide as its widest text plus the arrows."""
-    spin.setFixedWidth(spin.fontMetrics().horizontalAdvance(widest_text) + 44)
+    _SpinFit(spin, widest_text)
     return spin
+
+
+class MHzSpin(QDoubleSpinBox):
+    """The clock (F_CPU) in MHz on screen; value() and setValue() work in Hz, as the
+    project does. Up to six decimals (1 Hz), shown without trailing zeros: 8.0 MHz,
+    7.3728 MHz."""
+    WIDEST = "1000.0000 MHz"
+
+    def __init__(self, hz=8000000, parent=None):
+        super().__init__(parent)
+        self.setLocale(QLocale(QLocale.English))       # "." as the decimal point everywhere
+        self.setDecimals(6)
+        self.setRange(0.001, 600.0)
+        self.setSingleStep(1.0)
+        self.setSuffix(" MHz")
+        self.setValue(hz)
+        fit_spin(self, self.WIDEST)
+
+    def textFromValue(self, v):
+        t = f"{v:.6f}".rstrip("0")
+        return t + "0" if t.endswith(".") else t
+
+    def value(self):
+        return int(round(super().value() * 1e6))
+
+    def setValue(self, hz):
+        super().setValue(hz / 1e6)
 
 
 class CompilerPicker(QWidget):
@@ -373,13 +421,7 @@ class ProjectDialog(QDialog):
         self.board.setCurrentIndex(max(0, self.board.findData((boot or {}).get("board", ""))))
         self.dev_info = QLabel()
         self.dev_info.setWordWrap(True)
-        self.f_cpu = QSpinBox()
-        self.f_cpu.setRange(1000, 600000000)
-        self.f_cpu.setSingleStep(1000000)
-        self.f_cpu.setSuffix(" Hz")
-        self.f_cpu.setGroupSeparatorShown(True)
-        self.f_cpu.setValue(project.f_cpu(cfg))
-        fit_spin(self.f_cpu, "600,000,000 Hz")
+        self.f_cpu = MHzSpin(project.f_cpu(cfg))
         dev = db.get(project.device) if db else None
         (self.tool, self.iface, self.serial, self.clock, self._set_tool_dev) = tool_widgets(
             dev, project.tool_name(), project.tool_interface(), project.tool_serial(),
@@ -696,16 +738,11 @@ class NewProjectDialog(QDialog):
         last = settings.get("new_device") or "ATmega328P"
         self.device = device_combo(db, last)
         self.dev_info = QLabel()
-        self.f_cpu = QSpinBox()
-        self.f_cpu.setRange(1000, 600000000)
-        self.f_cpu.setSingleStep(1000000)
-        self.f_cpu.setSuffix(" Hz")
-        self.f_cpu.setGroupSeparatorShown(True)
-        self.f_cpu.setValue(int(settings.get("new_f_cpu") or 8000000))
-        fit_spin(self.f_cpu, "600,000,000 Hz")
+        self.f_cpu = MHzSpin(int(settings.get("new_f_cpu") or 8000000))
         dev = db.get(last)
         (self.tool, self.iface, self.serial, self.clock, self._set_tool_dev) = tool_widgets(
-            dev, settings.get("new_tool") or "avrdragon", "", settings.get("serial", ""), 0)
+            dev, settings.get("new_tool") or "avrdragon", settings.get("new_iface", ""),
+            settings.get("serial", ""), int(settings.get("new_clock") or 0))
         self.prog_with = QComboBox()
         self.prog_with.addItem("Programmer (atprogram)", "tool")
         self.prog_with.addItem("Bootloader on a serial port (Arduino)", "bootloader")
@@ -713,6 +750,9 @@ class NewProjectDialog(QDialog):
         self.boot_port.setEditable(True)
         for port, desc in bootmod.list_ports():
             self.boot_port.addItem(desc if port in desc else f"{port}  {desc}", port)
+        port = settings.get("new_port", "")
+        if port and self.boot_port.findData(port) >= 0:
+            self.boot_port.setCurrentIndex(self.boot_port.findData(port))
         self.lang = language_combo(settings.get("new_lang", "c"))
         f.addRow("Name", self.name)
         f.addRow("Language", self.lang)
@@ -735,6 +775,8 @@ class NewProjectDialog(QDialog):
         self.category.setCurrentIndex(max(0, self.category.findData(cat)))
         self._category_changed()
         self._device_changed(self.device.currentText())
+        self.prog_with.setCurrentIndex(max(0, self.prog_with.findData(
+            settings.get("new_prog_with", "tool"))))
         bi = self.board.findData(settings.get("new_board", ""))
         self.board.setCurrentIndex(max(0, bi))
         self._board_changed()
@@ -835,6 +877,10 @@ class NewProjectDialog(QDialog):
         self.settings["new_f_cpu"] = self.f_cpu.value()
         self.settings["new_tool"] = self.tool.currentData() or ""
         self.settings["new_board"] = self.board.currentData() or ""
+        self.settings["new_iface"] = self.iface.currentData() or ""
+        self.settings["new_clock"] = self.clock.value() * 1000
+        self.settings["new_prog_with"] = self.prog_with.currentData()
+        self.settings["new_port"] = self._port()
         self.accept()
 
 

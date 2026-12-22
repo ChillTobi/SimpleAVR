@@ -6,6 +6,7 @@ project's files before every run, so the changes can be undone, and builds after
 """
 
 import glob
+import html
 import json
 import math
 import os
@@ -19,7 +20,7 @@ from PyQt5.QtCore import QProcess, QProcessEnvironment, Qt, QTimer
 from PyQt5.QtGui import (QBrush, QColor, QFont, QIcon, QPainter, QPen, QPixmap,
                          QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument,
                          QTextDocumentFragment, QTextFrameFormat, QTextTable)
-from PyQt5.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QMenu,
+from PyQt5.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QMenu,
                              QMessageBox,
                              QPlainTextEdit, QPushButton, QSizePolicy, QTextEdit,
                              QVBoxLayout, QWidget)
@@ -364,6 +365,8 @@ class ClaudePanel(QWidget):
         super().__init__()
         self.win = win
         self.proc = None
+        self.queue = []                 # prompts waiting for the running one
+        self.building = False           # the build after a run is still going
         self.session = ""               # CLI session, for follow-up questions
         self.session_dir = ""           # the project folder it belongs to
         self.before = {}                # snapshot of the running request
@@ -401,10 +404,13 @@ class ClaudePanel(QWidget):
         for label, w in (("Model", self.model), ("Reasoning", self.effort)):
             top.addWidget(QLabel(label))
             top.addWidget(w)
-        for w in (self.edit, self.autobuild, self.autosim, self.with_file):
-            top.addWidget(w)
         top.addStretch(1)
         v.addLayout(top)
+        options = QGridLayout()
+        for i, w in enumerate((self.edit, self.autobuild, self.with_file, self.autosim)):
+            options.addWidget(w, i // 2, i % 2)
+        options.setColumnStretch(2, 1)
+        v.addLayout(options)
 
         self.log = QTextEdit()
         self.log.setReadOnly(True)
@@ -427,6 +433,10 @@ class ClaudePanel(QWidget):
         v.addLayout(self.suggest_box)
         self.suggestions = []
         self.show_suggestions(STARTERS)
+
+        self.queue_box = QVBoxLayout()
+        self.queue_box.setSpacing(0)
+        v.addLayout(self.queue_box)
 
         self.prompt = QPlainTextEdit()
         self.prompt.setFont(mono_font(9))
@@ -454,9 +464,12 @@ class ClaudePanel(QWidget):
         self.b_login.hide()
         row = button_row(self.b_history, self.b_new, self.b_undo, self.b_fix, self.b_stop,
                          self.b_send)
-        row.insertWidget(0, self.account)
-        row.insertWidget(1, self.b_login)
         v.addLayout(row)
+        account = QHBoxLayout()
+        account.addWidget(self.account)
+        account.addWidget(self.b_login)
+        account.addStretch(1)
+        v.addLayout(account)
         self._buttons()
 
     # ── controls ─────────────────────────────────────────────────────────────
@@ -531,9 +544,10 @@ class ClaudePanel(QWidget):
         return super().eventFilter(obj, ev)
 
     def _buttons(self):
-        busy = self.proc is not None
-        self.b_send.setEnabled(not busy)
-        self.b_stop.setEnabled(busy)
+        busy = self.busy()
+        self.b_send.setText("Queue" if busy else "Send")
+        self.b_send.setToolTip("Send after the running request" if busy else "")
+        self.b_stop.setEnabled(self.proc is not None)
         self.b_fix.setEnabled(not busy and bool(self.errors))
         self.b_undo.setEnabled(not busy and bool(self.changes))
         self.b_new.setEnabled(not busy)
@@ -577,25 +591,75 @@ class ClaudePanel(QWidget):
         dots = "." * (self._ticks % 3 + 1)
         self.status.setText(f"{self.activity} {dots:<3}  {seconds} s")
 
-    def show_suggestions(self, texts):
-        """Suggested prompts above the input; a click takes one into the input."""
-        while self.suggest_box.count():
-            w = self.suggest_box.takeAt(0).widget()
+    @staticmethod
+    def _clear(box):
+        while box.count():
+            w = box.takeAt(0).widget()
             w.hide()
             w.deleteLater()
+
+    @staticmethod
+    def _link(box, text, tip, clicked):
+        """A clickable line in Claude's orange that wraps when the panel is narrow."""
+        short = text if len(text) <= 200 else text[:197] + "..."
+        w = QLabel(f"<a href='#' style='color:{ORANGE}; text-decoration:none'>"
+                   f"{html.escape(short)}</a>")
+        w.setWordWrap(True)
+        w.setToolTip(tip)
+        w.setContentsMargins(8, 1, 4, 1)
+        w.setStyleSheet("font-weight: bold;")
+        w.linkActivated.connect(lambda _href: clicked())
+        box.addWidget(w)
+
+    def show_suggestions(self, texts, none_note=False):
+        """Suggested prompts above the input; a click takes one into the input."""
+        self._clear(self.suggest_box)
         self.suggestions = list(texts)[:3]
+        if self.suggestions or none_note:
+            head = QLabel("Claude suggests (click to use):" if self.suggestions
+                          else "Claude made no suggestions this time.")
+            head.setWordWrap(True)
+            head.setStyleSheet("color: #8b949e;")
+            self.suggest_box.addWidget(head)
         for text in self.suggestions:
-            short = text if len(text) <= 120 else text[:117] + "..."
-            b = QPushButton(short.replace("&", "&&"))
-            b.setFlat(True)
-            b.setCursor(Qt.PointingHandCursor)
-            b.setToolTip(text)
-            b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            b.setStyleSheet(f"QPushButton {{ color: {ORANGE}; font-weight: bold; border: none;"
-                            " background: transparent; text-align: left; padding: 1px 4px; }"
-                            "QPushButton:hover { text-decoration: underline; }")
-            b.clicked.connect(lambda _=False, t=text: self.use_suggestion(t))
-            self.suggest_box.addWidget(b)
+            self._link(self.suggest_box, text, text,
+                       lambda t=text: self.use_suggestion(t))
+
+    # ── queue ────────────────────────────────────────────────────────────────
+    def busy(self):
+        return self.proc is not None or self.building
+
+    def _show_queue(self):
+        self._clear(self.queue_box)
+        for i, text in enumerate(self.queue):
+            self._link(self.queue_box, "Queued: " + " ".join(text.split()),
+                       "Click to take it out of the queue and back into the input",
+                       lambda i=i: self.unqueue(i))
+
+    def unqueue(self, index=None):
+        """Takes one queued prompt (or all) back into the input."""
+        if index is None:
+            back, self.queue = self.queue, []
+        else:
+            back = [self.queue.pop(index)] if index < len(self.queue) else []
+        if back:
+            typed = self.prompt.toPlainText().strip()
+            self.use_suggestion("\n\n".join(back + ([typed] if typed else [])))
+        self._show_queue()
+
+    def _next(self):
+        """Sends the oldest queued prompt once nothing is running."""
+        if self.busy() or not self.queue:
+            return
+        text = self.queue.pop(0)
+        self._show_queue()
+        if not self.run(text):
+            self.queue.insert(0, text)
+            self.unqueue()
+
+    def _drop_queue(self):
+        self.queue = []
+        self._show_queue()
 
     def use_suggestion(self, text):
         self.prompt.setPlainText(text)
@@ -652,6 +716,7 @@ class ClaudePanel(QWidget):
             return
         self.project_changed()
         self.chat = None                    # not recorded while it is shown again
+        self._drop_queue()
         self.log.clear()
         for text, prompt, *flag in c.get("lines", []):
             # chats saved before answers were marked: tell them by their Markdown
@@ -677,6 +742,7 @@ class ClaudePanel(QWidget):
         self.new_chat()
 
     def new_chat(self):
+        self._drop_queue()
         self.chat = None
         self.session = ""
         self.log.clear()
@@ -687,7 +753,9 @@ class ClaudePanel(QWidget):
         folder = self.win.project.dir if self.win.project else ""
         if folder == self.session_dir:
             return
+        self._drop_queue()
         self.stop()
+        self.building = False
         self.chat = None
         self.session, self.session_dir = "", folder
         self.changes, self.errors = {}, []
@@ -776,7 +844,11 @@ class ClaudePanel(QWidget):
 
     def send(self):
         text = self.prompt.toPlainText().strip()
-        if text and self.run(text):
+        if text and self.busy():
+            self.queue.append(text)
+            self.prompt.clear()
+            self._show_queue()
+        elif text and self.run(text):
             self.prompt.clear()
 
     def fix_errors(self):
@@ -784,7 +856,7 @@ class ClaudePanel(QWidget):
             self.run("The build failed. Fix these errors:\n" + "\n".join(self.errors[:40]))
 
     def run(self, request):
-        if self.proc is not None:
+        if self.busy():
             return False
         if self.win.project is None:
             self.add("Open a project first.")
@@ -833,6 +905,7 @@ class ClaudePanel(QWidget):
 
     def stop(self):
         if self.proc is not None:
+            self.unqueue()
             self.add("Stopped.")
             self.proc.kill()
             self.proc.waitForFinished(3000)
@@ -911,6 +984,7 @@ class ClaudePanel(QWidget):
             if ev.get("is_error"):
                 message = str(ev.get("result") or ev.get("subtype"))
                 self.add(f"Error: {message}")
+                self.unqueue()
                 if any(w in message.lower() for w in AUTH_ERRORS):
                     self._set_account(False, "Sign-in not valid", "")
             else:
@@ -921,6 +995,7 @@ class ClaudePanel(QWidget):
             self.add(f"The Claude CLI did not start: {self.proc.errorString()}")
             self.proc = None
             self.set_activity("")
+            self.unqueue()
             self._buttons()
 
     def _finished(self, code, _status):
@@ -931,14 +1006,19 @@ class ClaudePanel(QWidget):
         if self._buffer:
             self._event(self._buffer)
             self._buffer = b""
-        if code and not self._got_result and self._stderr:
-            self.add(self._stderr.decode("utf-8", "replace").strip())
+        if code and not self._got_result:
+            self.unqueue()
+            if self._stderr:
+                self.add(self._stderr.decode("utf-8", "replace").strip())
         self.proc.deleteLater()
         self.proc = None
         self.set_activity("")
         self._apply()
+        if not self.suggestions and self._got_result:
+            self.show_suggestions((), none_note=True)
         self._remember()
         self._buttons()
+        QTimer.singleShot(0, self._next)
 
     # ── after a run ──────────────────────────────────────────────────────────
     def _apply(self):
@@ -970,16 +1050,20 @@ class ClaudePanel(QWidget):
             self.add("Not built: something else is running.")
             return
         self.win.build_hook = self._built
+        self.building = True
         self.set_activity("Building")
         self.win.build()
         if self.win.build_hook is not None and not self.win.runner.busy():
             self.win.build_hook = None
+            self.building = False
             self.set_activity("")
             self.add("The build did not start (see the Build tab).")
         self.win.out_tabs.setCurrentWidget(self)
 
     def _built(self, ok, output):
+        self.building = False
         self.set_activity("")
+        QTimer.singleShot(0, self._next)
         self.errors = [] if ok else [ln for ln in output.splitlines() if "error" in ln.lower()]
         self.add("Build succeeded." if ok else
                  "Build failed:\n" + "\n".join(self.errors[:10]) +

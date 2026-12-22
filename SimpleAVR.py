@@ -55,6 +55,7 @@ from PyQt5.QtGui import (QPainter, QPen, QColor, QTextCharFormat, QTextCursor, Q
 import simpleavr_project as proj
 import simpleavr_devices as devices
 import simpleavr_ui as ui
+from simpleavr_ui import DockTabs
 from simpleavr_ui import (ICON_ACCENT, ICON_GREEN, COLOR_ERROR, COLOR_WARNING, COLOR_NOTE,
                           COLOR_STEP, COLOR_OK, COLOR_DIM, COLOR_CHANGED, apply_dark_theme,
                           _DarkTitleBarFilter, icon, mono_font, _n, fixed_button,
@@ -63,6 +64,7 @@ import simpleavr_sim as sim
 import simpleavr_lsp as lsp
 import simpleavr_dialogs as dialogs
 import simpleavr_hexview as hexview
+import simpleavr_claude as claude
 from simpleavr_editor import CodeEditor, FindBar, Diag
 from simpleavr_debug import DebugSession, norm_path
 from simpleavr_mi import c_quote
@@ -72,7 +74,7 @@ import simpleavr_dragon as dragon
 import simpleavr_openocd as ocd
 import simpleavr_ftdidbg as fdbg
 import simpleavr_arduinoprog as apg
-from simpleavr_terminal import SerialTerminal
+from simpleavr_terminal import SerialTerminal, save_terminal
 
 APP_NAME = "SimpleAVR"
 APP_VERSION = "2.10"
@@ -86,7 +88,7 @@ PACK_DIR = os.path.join(APP_DIR, "packs")
 
 LEFT_WIDTH = 260
 RIGHT_WIDTH = 330
-DOCK_STATE_VERSION = 2                      # bump when the panel layout changes
+DOCK_STATE_VERSION = 3                      # bump when the panel layout changes
 SIM_REFRESH_MS = 250
 LIVE_REFRESH_MS = 100           # the panels show the values while running this often
 LANG_DELAY_MS = 350             # editor changes reach the language service after this
@@ -115,6 +117,8 @@ DEFAULTS = {
     "code_model": "clangd", "clangd": "", "font_size": 10, "terminal_eol": "\n",
     "new_device": "", "new_f_cpu": 8000000, "new_tool": "avrdragon", "new_folder": "",
     "live_view": True, "live_sample_ms": 100, "live_io": False,
+    "claude_path": "", "claude_model": "", "claude_effort": "", "claude_edit": True,
+    "claude_build": True, "claude_sim": False, "claude_file": True,
 }
 
 
@@ -648,6 +652,7 @@ class MainWindow(QMainWindow):
         self.pc_location = None             # (norm path, line) of the PC
         self._pc_addr = None
         self.after_build = None
+        self.build_hook = None              # told how the next build ends
         self.probe = None                   # a simulator of the project's device (panel)
         self.last_sim = (0, 0.0)            # cycles, wall time (speed display)
         self.runner = Runner(self)
@@ -790,7 +795,8 @@ class MainWindow(QMainWindow):
         self.dock_stack.raise_()
 
         # bottom: output tabs
-        self.out_tabs = QTabWidget()
+        self.out_tabs = DockTabs(self, self._dock, Qt.BottomDockWidgetArea)
+        self.setTabPosition(Qt.BottomDockWidgetArea, QTabWidget.North)
         base = lambda: self.project.dir if self.project else ""
         self.log_build = LogView(lambda: self.project.out_dir(self.cfg()) if self.project else "")
         self.log_prog = LogView(base)
@@ -833,10 +839,13 @@ class MainWindow(QMainWindow):
         self.out_tabs.addTab(self._build_terminal(), "Terminal")
         self.out_tabs.addTab(self.disasm, "Disassembly")
         self.out_tabs.addTab(self.io, "I/O registers")
-        self.dock_out = self._dock("Output", self.out_tabs, Qt.BottomDockWidgetArea)
+        self.claude = claude.ClaudePanel(self)
+        self.out_tabs.addTab(self.claude, "Claude", claude.claude_icon(), scroll=True)
+        self.dock_out = self.out_tabs.docks[0]
+        self.dock_out.raise_()
         self.resizeDocks([self.dock_out], [260], Qt.Vertical)
         self.panel_docks = (self.dock_project, self.dock_vars, self.dock_regs, self.dock_stack,
-                            self.dock_sim, self.dock_out)
+                            self.dock_sim, *self.out_tabs.docks)
         for d in self.panel_docks:
             d.toggleViewAction().toggled.connect(lambda _v: self._sync_panels_action())
 
@@ -880,6 +889,8 @@ class MainWindow(QMainWindow):
         h.addWidget(self.term_in, 1)
         h.addWidget(self.term_eol)
         h.addWidget(fixed_button("Send", self._term_send))
+        h.addWidget(fixed_button("Save", self._term_save,
+                                 tip="Save the terminal text as .txt or .csv"))
         h.addWidget(fixed_button("Clear", self.term.clear))
         v.addLayout(h)
         return w
@@ -1018,6 +1029,13 @@ class MainWindow(QMainWindow):
         self.openocd = None                 # QProcess of OpenOCD (SAM debugging)
         self.job = None                     # a Python job (bootloader) is running
 
+        # one action per AI CLI: View menu and a toolbar section of their own
+        self.a_claude = QAction(claude.claude_icon(), "Claude", self)
+        self.a_claude.setShortcut("Ctrl+Shift+C")
+        self.a_claude.setToolTip("Claude (Ctrl+Shift+C)")
+        self.a_claude.triggered.connect(self.show_claude)
+        self.ai_actions = [self.a_claude]
+
         def menu(title, items):
             m = self.menuBar().addMenu(title)
             for a in items:
@@ -1051,6 +1069,8 @@ class MainWindow(QMainWindow):
             m.addAction(d.toggleViewAction())
         m.addSeparator()
         m.addAction(self.a_panels)
+        for a in self.ai_actions:
+            m.addAction(a)
         menu("Code", [self.a_def, self.a_refs, None, self.a_rename, self.a_fix,
                       self.a_format])
         menu("Project", [self.a_add_new, self.a_add_existing, None, self.a_properties,
@@ -1101,6 +1121,9 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         tb.addAction(self.a_find)
         tb.addAction(self.a_panels)
+        tb.addSeparator()                       # the AI command line tools
+        for a in self.ai_actions:
+            tb.addAction(a)
 
     def _fill_recent(self):
         self.recent_menu.clear()
@@ -1305,6 +1328,7 @@ class MainWindow(QMainWindow):
         self.build_diags.clear()
         self.project = None
         self.solution = None
+        self.claude.project_changed()
         self.watches = []
         self._fill_watches()
         self.cfg_combo.blockSignals(True)
@@ -1378,6 +1402,7 @@ class MainWindow(QMainWindow):
     def _project_changed(self):
         """After the project was opened or its .cproj changed."""
         prj = self.project
+        self.claude.project_changed()
         self.setWindowTitle(f"{prj.name} - {APP_NAME}")
         self._fill_files()
         self._fill_prog_combo()
@@ -2124,8 +2149,7 @@ class MainWindow(QMainWindow):
                 fi.addChild(it)
             fi.setExpanded(True)
         top.setExpanded(True)
-        self.out_tabs.setCurrentWidget(self.results)
-        self.dock_out.show()
+        self.out_tabs.show(self.results)
         if len(refs) == 1:
             self.open_file(refs[0][0], refs[0][1] + 1, refs[0][2])
 
@@ -2426,6 +2450,29 @@ class MainWindow(QMainWindow):
                 self.lang.change(v.path, v.toPlainText())
         QTimer.singleShot(200, reload)
 
+    def show_claude(self):
+        self.out_tabs.show(self.claude)
+        self.claude.prompt.setFocus()
+
+    def take_external_changes(self, paths):
+        """Files the Claude tab changed: reload their editors, refresh the tree."""
+        for path in paths:
+            key = norm_path(path)
+            self.own_saves[key] = time.time()           # no "changed outside" question
+            v = self.views.get(key)
+            if v is None:
+                continue
+            if not os.path.exists(path):
+                self._close_tab(self.tabs.indexOf(v), ask=False)
+            elif v.is_modified():
+                self.claude.add(f"  {os.path.basename(path)} has unsaved edits: not "
+                                "reloaded")
+            else:
+                v.reload()
+                if self.lang is not None:
+                    self.lang.change(v.path, v.toPlainText())
+        self._fill_files()
+
     def open_external(self):
         v = self.current_view()
         if v is not None:
@@ -2644,6 +2691,9 @@ class MainWindow(QMainWindow):
             self._fill_files()                          # the new results and make file
             then, self.after_build = self.after_build, None
             self._update_actions()
+            hook, self.build_hook = self.build_hook, None
+            if hook:
+                hook(ok, output)
             if ok and then:
                 then()
             return
@@ -4445,6 +4495,9 @@ class MainWindow(QMainWindow):
             self.term.setTextCursor(c)
             self.term.ensureCursorVisible()
 
+    def _term_save(self):
+        save_terminal(self, self.term.toPlainText(), "simulator_terminal")
+
     def _term_send(self):
         s = self.session
         u = self.term_usart.currentData()
@@ -4499,6 +4552,7 @@ class MainWindow(QMainWindow):
             return
         if self.session is not None:
             self.session.quit()
+        self.claude.shutdown()
         self.runner.cancel()
         self._stop_lang()
         self._stop_openocd()

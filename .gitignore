@@ -1,3 +1,4 @@
 __pycache__/
 cache/
 .venv/
+simpleavr_claude_history.json

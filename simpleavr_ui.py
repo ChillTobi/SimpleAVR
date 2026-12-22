@@ -6,10 +6,10 @@ fonts, buttons, dock title bars and small widget helpers.
 import sys, os, re, ctypes
 import platform as sys_platform
 
-from PyQt5.QtWidgets import (QWidget, QDockWidget, QLabel, QHBoxLayout, QPushButton,
+from PyQt5.QtWidgets import (QWidget, QScrollArea, QDockWidget, QLabel, QHBoxLayout, QPushButton,
                              QToolButton, QSizePolicy, QStyle, QTreeWidget, QAbstractItemView)
-from PyQt5.QtCore import Qt, QPointF, QRectF, QRect, QObject, QEvent, QDir, QSize
-from PyQt5.QtGui import (QPainter, QPen, QColor, QFont, QFontDatabase, QPolygonF, QIcon,
+from PyQt5.QtCore import QTimer, QPoint, Qt, QPointF, QRectF, QRect, QObject, QEvent, QDir, QSize
+from PyQt5.QtGui import (QFontMetrics, QPainter, QPen, QColor, QFont, QFontDatabase, QPolygonF, QIcon,
                          QPixmap, QPalette)
 
 try:
@@ -34,7 +34,14 @@ COLOR_CHANGED = "#1ec8ff"
 
 
 # ── theme (as SimpleCAD / SimpleLog) ─────────────────────────────────────────
+def scrollbar_width(app):
+    """Wide enough to catch with the mouse on any screen: as high as a line of text
+    (which grows with the screen's resolution), at least 16 pixels."""
+    return max(16, QFontMetrics(app.font()).height())
+
+
 def apply_dark_theme(app):
+    bar = scrollbar_width(app)
     stylesheet = ""
     if qt_modern_style is not None:
         stylesheet = qt_modern_style.get_stylesheet()
@@ -128,10 +135,13 @@ def apply_dark_theme(app):
             border-color: #3b5866; background-color: #1c1f24; image: none;
         }
         QCheckBox::indicator:checked:disabled { background-color: #3b5866; image: none; }
-        QScrollBar:vertical { background: #202329; width: 12px; margin: 0; }
-        QScrollBar:horizontal { background: #202329; height: 12px; margin: 0; }
-        QScrollBar::handle { background: #454d58; border-radius: 5px; min-height: 20px; }
-        QScrollBar::handle:hover { background: #596473; }
+        QScrollBar:vertical { background: #202329; width: @BAR@px; margin: 0; }
+        QScrollBar:horizontal { background: #202329; height: @BAR@px; margin: 0; }
+        QScrollBar::handle { background: #56606d; border-radius: @ROUND@px; margin: 2px; }
+        QScrollBar::handle:vertical { min-height: @GRIP@px; }
+        QScrollBar::handle:horizontal { min-width: @GRIP@px; }
+        QScrollBar::handle:hover { background: #6d7989; }
+        QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
         QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
         QToolTip {
             color: #f2f4f7; background-color: #303640; border: 1px solid #596473; padding: 2px;
@@ -145,7 +155,9 @@ def apply_dark_theme(app):
                       alternate-background-color: #1c2026; }
         QHeaderView::section { background-color: #292e36; border: 0;
                                border-right: 1px solid #3b424d; padding: 3px 6px; }
-    """.replace("@ICONS@", QDir.fromNativeSeparators(ICON_DIR)))
+    """.replace("@ICONS@", QDir.fromNativeSeparators(ICON_DIR))
+                      .replace("@BAR@", str(bar)).replace("@GRIP@", str(bar * 2))
+                      .replace("@ROUND@", str((bar - 4) // 2)))
 
 
 def _set_dark_title_bar(window):
@@ -478,7 +490,7 @@ def install_dock_title(dock, closable=True):
     moved to another side by its title bar, resized, collapsed to its title bar and closed
     (View menu / Panels button bring it back)."""
     content = dock.widget()
-    feats = QDockWidget.DockWidgetMovable
+    feats = QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable
     if closable:
         feats |= QDockWidget.DockWidgetClosable
     dock.setFeatures(feats)
@@ -502,6 +514,21 @@ def install_dock_title(dock, closable=True):
     btn.setArrowType(Qt.DownArrow)
     btn.setToolTip("Collapse panel")
     lay.addWidget(btn)
+    detach = QToolButton(bar)
+    detach.setFixedSize(18, 18)
+    detach.setAutoRaise(True)
+    detach.setText("\u2750")
+    detach.setStyleSheet("color: #e2e5e9;")
+    detach.setToolTip("Detach panel / dock it again")
+    def detach_or_dock():
+        dock.setFloating(not dock.isFloating())
+        main = dock.parentWidget()
+        if dock.isFloating() and main is not None:     # a window of a handy size
+            w, h = main.width() // 2, main.height() // 2
+            dock.resize(w, h)
+            dock.move(main.frameGeometry().center() - QPoint(w // 2, h // 2))
+    detach.clicked.connect(detach_or_dock)
+    lay.addWidget(detach)
     if closable:
         close = QToolButton(bar)
         close.setFixedSize(18, 18)
@@ -512,21 +539,114 @@ def install_dock_title(dock, closable=True):
         close.clicked.connect(dock.close)
         lay.addWidget(close)
     dock.setTitleBarWidget(bar)
-    state = {"collapsed": False}
+    state = {"collapsed": False, "min": 0, "own": 0, "column": []}
 
-    def toggle():
-        state["collapsed"] = folded = not state["collapsed"]
-        content.setVisible(not folded)
+    def fold(folded):
+        # The content stays visible with no height: a hidden one would take its width
+        # limits with it, and the whole side could not be made wider any more.
+        if folded == state["collapsed"]:
+            return
+        state["collapsed"] = folded
         if folded:
-            dock.setFixedHeight(bar.sizeHint().height()
-                                + 2 * dock.style().pixelMetric(QStyle.PM_DockWidgetFrameWidth))
+            state["min"] = content.minimumHeight()
+            content.setFixedHeight(0)
         else:
-            dock.setMinimumHeight(0)
-            dock.setMaximumHeight(16777215)
+            content.setMinimumHeight(state["min"])
+            content.setMaximumHeight(16777215)
         btn.setArrowType(Qt.RightArrow if folded else Qt.DownArrow)
         btn.setToolTip("Expand panel" if folded else "Collapse panel")
+
+    def restore_heights():
+        """The panels of this side as high as before the collapse."""
+        main = dock.parentWidget()
+        if dock.isFloating():
+            dock.resize(dock.width(), state["own"])
+            return
+        saved = [(d, h) for d, h in state["column"]
+                 if d.isVisible() and not d.isFloating() and not d.folded()]
+        if main is None or not saved:
+            return
+        # resizeDocks only comes close: hold the panels at their height for a moment (all
+        # but one of a column; a single one has the editor to give the room)
+        held = saved[:-1] or saved
+        for d, h in held:
+            d.setFixedHeight(h)
+
+        def release():
+            for d, _ in held:
+                d.setMinimumHeight(0)
+                d.setMaximumHeight(16777215)
+        QTimer.singleShot(80, release)
+
+    def toggle():
+        folded = not state["collapsed"]
+        main = dock.parentWidget()
+        tabbed = [] if main is None or dock.isFloating() else main.tabifiedDockWidgets(dock)
+        if folded:
+            state["own"] = dock.height()
+            area = main.dockWidgetArea(dock) if main is not None else None
+            state["column"] = [] if main is None else [
+                (d, d.height()) for d in main.findChildren(QDockWidget)
+                if main.dockWidgetArea(d) == area and d.isVisible() and not d.isFloating()
+                and not d.visibleRegion().isEmpty()]       # not behind another tab
+        for d in [dock] + tabbed:          # panels stacked as tabs share one height
+            d.fold(folded)
+        if folded and dock.isFloating():
+            dock.resize(dock.width(), bar.sizeHint().height())
+        elif not folded:
+            QTimer.singleShot(0, restore_heights)
+    dock.fold = fold
+    dock.folded = lambda: state["collapsed"]
     btn.clicked.connect(toggle)
     return state
+
+
+class DockTabs:
+    """Panels that start as tabs of one another, used like a QTabWidget; each one can
+    be closed, detached or moved to another side on its own."""
+
+    def __init__(self, win, make_dock, area):
+        self.win, self.make_dock, self.area = win, make_dock, area
+        self.widgets, self.docks = [], []
+
+    def addTab(self, widget, title, icon=None, scroll=False):
+        content = widget
+        if scroll:          # its minimum size must not fix that of the whole side
+            content = QScrollArea()
+            content.setWidgetResizable(True)
+            content.setFrameShape(QScrollArea.NoFrame)
+            content.setWidget(widget)
+        d = self.make_dock(title, content, self.area)
+        if icon is not None:
+            mark = QLabel()
+            mark.setPixmap(icon.pixmap(16, 16))
+            d.titleBarWidget().layout().insertWidget(0, mark)
+        if self.docks:
+            self.win.tabifyDockWidget(self.docks[-1], d)
+        self.widgets.append(widget)
+        self.docks.append(d)
+        return d
+
+    def dock(self, widget):
+        return self.docks[self.widgets.index(widget)]
+
+    def indexOf(self, widget):
+        return self.widgets.index(widget) if widget in self.widgets else -1
+
+    def setTabText(self, index, text):
+        self.docks[index].setWindowTitle(text)
+
+    def setCurrentWidget(self, widget):
+        """To the front; a closed panel stays closed."""
+        self.dock(widget).raise_()
+
+    def setCurrentIndex(self, index):
+        self.docks[index].raise_()
+
+    def show(self, widget):
+        d = self.dock(widget)
+        d.show()
+        d.raise_()
 
 
 class ExplorerTree(QTreeWidget):

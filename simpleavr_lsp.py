@@ -38,7 +38,7 @@ import sys
 from PyQt5.QtCore import QObject, QProcess, QTimer, QUrl, pyqtSignal
 
 import simpleavr_project as proj
-from simpleavr_editor import CompletionItem, Diag, C_KEYWORDS, call_snippet
+from simpleavr_editor import CompletionItem, Diag, C_KEYWORDS, call_snippet, color_c
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -188,28 +188,44 @@ def write_compile_commands(project, cfg, tc, folder):
     return path
 
 
+CODE_FONT = "font-family:Consolas,monospace"
+COMMENT_STYLE = "color:#6a9955; font-style:italic"
+LABEL_RX = re.compile(r"(Type:|Value =|Offset:|Size:|Parameters:|provided by|→|- `|Passed |"
+                      r"Expands to)")
+
+
 def markdown_html(text):
-    """The little Markdown clangd uses -> HTML for a tooltip."""
-    out = []
-    code = False
+    """The little Markdown clangd uses -> a compact, coloured popup: no empty lines,
+    declarations in C colours, the documentation comment like a comment."""
+    def inline(t):
+        parts = re.split(r"`([^`]+)`", t)
+        return "".join(f"<span style='{CODE_FONT}'>{color_c(p)}</span>" if i % 2
+                       else html.escape(p) for i, p in enumerate(parts))
+    out, code = [], None
     for line in text.splitlines():
         if line.startswith("```"):
-            out.append("</pre>" if code else "<pre style='margin:2px 0'>")
-            code = not code
+            if code is None:
+                code = []
+            else:
+                body = color_c("\n".join(code).strip("\n"))
+                out.append(f"<span style='{CODE_FONT}'>{body}</span>")
+                code = None
             continue
-        if code:
-            out.append(html.escape(line) + "\n")
+        if code is not None:
+            if line.strip():
+                code.append(line.rstrip())
             continue
-        if line.strip() == "---":
-            out.append("<hr>")
+        line = line.strip()
+        if not line or line == "---":
             continue
-        t = html.escape(line)
-        t = re.sub(r"`([^`]+)`", r"<code>\1</code>", t)
-        m = re.match(r"#+\s*(.*)", t)
+        m = re.match(r"#+\s*(.*)", line)
         if m:
-            t = f"<b>{m.group(1)}</b>"
-        out.append(t + "<br>")
-    return "".join(out).replace("<br></pre>", "</pre>").replace("\n</pre>", "</pre>")
+            out.append(f"<b>{inline(m.group(1))}</b>")
+        elif LABEL_RX.match(line):
+            out.append(inline(line))
+        else:
+            out.append(f"<span style='{COMMENT_STYLE}'>{inline(line)}</span>")
+    return "<br>".join(out)
 
 
 KINDS = {1: "text", 2: "method", 3: "function", 4: "function", 5: "field", 6: "variable",
@@ -936,15 +952,16 @@ class IndexService(QObject):
         syms = self._lookup(word)
         if syms:
             s = next((x for x in syms if x.is_def), syms[0])
-            cb(f"<pre>{html.escape(s.detail or s.name)}</pre>"
+            cb(f"<span style='{CODE_FONT}'>{color_c(s.detail or s.name)}</span><br>"
                f"<span style='color:#aab2bd'>{html.escape(os.path.basename(s.path))}:"
                f"{s.line + 1}</span>")
             return
         if word in self.macros:
             val, p, l = self.macros[word]
             exp = self._expand(word)
-            extra = f"<br>= {html.escape(exp)}" if exp and exp != val.split(" ", 1)[-1] else ""
-            cb(f"<pre>#define {html.escape(val)}</pre>{extra}"
+            extra = f"= {color_c(exp)}<br>" if exp and exp != val.split(" ", 1)[-1] else ""
+            define = color_c("#define " + val)
+            cb(f"<span style='{CODE_FONT}'>{define}</span><br>{extra}"
                f"<span style='color:#aab2bd'>{html.escape(os.path.basename(p))}:{l + 1}</span>")
 
     def _expand(self, name, depth=0):

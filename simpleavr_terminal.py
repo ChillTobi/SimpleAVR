@@ -8,9 +8,12 @@ on the same port takes the port for that time: release() / resume().
 """
 
 import codecs
+import csv
+import os
+import re
 import datetime
 
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import QLocale, Qt, QTimer
 from PyQt5.QtGui import QColor, QTextCharFormat, QTextCursor, QKeySequence
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QPlainTextEdit,
                              QLineEdit, QCheckBox, QLabel, QFileDialog, QMessageBox,
@@ -25,6 +28,43 @@ FORMATS = ("8N1", "8E1", "8O1", "8N2", "7E1", "7O1", "7N2")
 EOLS = (("No line end", ""), ("LF", "\n"), ("CR", "\r"), ("CR LF", "\r\n"))
 POLL_MS = 15
 MAX_BLOCKS = 20000
+
+
+STAMP_RX = re.compile(r"^\[(\d\d:\d\d:\d\d\.\d{3})\] ?(.*)$")
+
+
+def write_terminal(path, text):
+    """Terminal text as a file: .csv gets the columns line, time, text."""
+    if not path.lower().endswith(".csv"):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return
+    lines = text.split("\n")
+    if lines and not lines[-1]:
+        lines.pop()
+    # Excel splits at ";" where the comma is the decimal point
+    delimiter = ";" if QLocale.system().decimalPoint() == "," else ","
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f, delimiter=delimiter)
+        w.writerow(["line", "time", "text"])
+        for n, line in enumerate(lines, 1):
+            m = STAMP_RX.match(line)
+            w.writerow([n, *m.groups()] if m else [n, "", line])
+
+
+def save_terminal(parent, text, stem):
+    """Asks for a .txt or .csv file and writes the terminal text into it."""
+    path, chosen = QFileDialog.getSaveFileName(
+        parent, "Save terminal text", f"{stem}_{datetime.datetime.now():%Y%m%d_%H%M%S}.txt",
+        "Text (*.txt);;CSV (*.csv)")
+    if not path:
+        return
+    if chosen.startswith("CSV") and not path.lower().endswith(".csv"):
+        path = os.path.splitext(path)[0] + ".csv"
+    try:
+        write_terminal(path, text)
+    except OSError as e:
+        QMessageBox.warning(parent, "Save terminal text", str(e))
 
 
 class PortCombo(QComboBox):
@@ -457,15 +497,7 @@ class SerialTerminal(QWidget):
         self._show_status()
 
     def save(self):
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Save terminal text",
-            f"terminal_{datetime.datetime.now():%Y%m%d_%H%M%S}.txt", "Text (*.txt)")
-        if path:
-            try:
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(self.view.toPlainText())
-            except OSError as e:
-                QMessageBox.warning(self, "Serial terminal", str(e))
+        save_terminal(self, self.view.toPlainText(), "terminal")
 
     def closeEvent(self, ev):
         self._save_settings()

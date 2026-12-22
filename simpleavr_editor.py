@@ -63,6 +63,38 @@ def _fmt(color, bold=False, italic=False):
     return f
 
 
+_TOKEN_RX = re.compile(
+    r"(?P<comment>//[^\n]*|/\*.*?(?:\*/|$))|(?P<string>\"(?:\\.|[^\"\\\n])*\"|"
+    r"'(?:\\.|[^'\\\n])*')|(?P<pre>^[ \t]*#[ \t]*\w+)|"
+    r"(?P<number>\b(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|\d+\.?\d*)[uUlLfF]*\b)|"
+    r"(?P<keyword>\b(?:" + "|".join(C_KEYWORDS) + "|" + C_TYPES_RX + r")\b)|"
+    r"(?P<macro>\b[A-Z_][A-Z0-9_]{2,}\b)|(?P<name>\b[A-Za-z_]\w*\b)", re.M | re.S)
+_TOKEN_STYLE = {"comment": "color:#6a9955; font-style:italic", "string": "color:#ce9178",
+                "pre": "color:#c586c0; font-weight:bold", "number": "color:#b5cea8",
+                "keyword": "color:#6fb3ff; font-weight:bold", "macro": "color:#d7ba7d"}
+
+
+def color_c(code):
+    """C source as coloured HTML (for popups); line ends and indents are kept."""
+    def plain(t):
+        return html.escape(t).replace("  ", "&nbsp;&nbsp;").replace("\n", "<br>")
+    out, pos = [], 0
+    for m in _TOKEN_RX.finditer(code):
+        out.append(plain(code[pos:m.start()]))
+        style = _TOKEN_STYLE.get(m.lastgroup)
+        out.append(f"<span style='{style}'>{plain(m.group())}</span>" if style
+                   else plain(m.group()))
+        pos = m.end()
+    out.append(plain(code[pos:]))
+    return "".join(out)
+
+
+def blank_non_code(text):
+    """The text with comments and strings replaced by spaces (same length and lines)."""
+    return re.sub(r"//[^\n]*|/\*.*?(?:\*/|\Z)|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'",
+                  lambda m: re.sub(r"[^\n]", " ", m.group()), text, flags=re.S)
+
+
 class CHighlighter(QSyntaxHighlighter):
     def __init__(self, doc):
         super().__init__(doc)
@@ -407,6 +439,7 @@ class CodeEditor(QPlainTextEdit):
         self.blockCountChanged.connect(lambda _: self._update_margin())
         self.updateRequest.connect(self._update_gutter)
         self.cursorPositionChanged.connect(self._cursor_moved)
+        self.selectionChanged.connect(self._refresh_selections)
         self.document().contentsChange.connect(self._contents_change)
         self.document().modificationChanged.connect(
             lambda m: self.modified_changed.emit(self, m))
@@ -612,6 +645,8 @@ class CodeEditor(QPlainTextEdit):
             block = doc.findBlockByNumber(line - 1)
             if block.isValid():
                 sels.append(self._sel(block.position(), block.position(), color, full=True))
+        for a, b in self._occurrences():
+            sels.append(self._sel(a, b, "#3d5170"))
         for a, b in self.find_hits[:2000]:
             sels.append(self._sel(a, b, "#4a3f1a"))
         if self._snip is not None:
@@ -630,6 +665,30 @@ class CodeEditor(QPlainTextEdit):
         sels += self._bracket_match()
         self.setExtraSelections(sels)
         self.gutter.update()
+
+    def marked_name(self):
+        """The identifier that is selected, or that the cursor is in."""
+        cur = self.textCursor()
+        if cur.hasSelection():
+            word = cur.selectedText()
+        else:
+            text, col = cur.block().text(), cur.positionInBlock()
+            word = next((m.group() for m in re.finditer(r"\w+", text)
+                         if m.start() <= col <= m.end()), "")
+        if not re.fullmatch(r"[A-Za-z_]\w*", word) or word in C_KEYWORDS:
+            return ""
+        return word
+
+    def _occurrences(self):
+        """(start, end) of every use of the marked name in this file."""
+        word = self.marked_name()
+        if not word:
+            return []
+        rev = self.document().revision()
+        if getattr(self, "_code_rev", None) != rev:
+            self._code_rev, self._code = rev, blank_non_code(self.toPlainText())
+        rx = re.compile(r"\b" + re.escape(word) + r"\b")
+        return [m.span() for m in rx.finditer(self._code)][:2000]
 
     # ── brackets ─────────────────────────────────────────────────────────
     PAIRS = {"(": ")", "[": "]", "{": "}"}

@@ -949,6 +949,8 @@ class CodeEditor(QPlainTextEdit):
                 c.removeSelectedText()
                 self._after_key(e.text(), deleted=True)
                 return
+        if not ctrl and not (alt and not e.text()) and self._pair_key(key, e.text()):
+            return
         if e.text() == "}":
             c = self.textCursor()
             t = c.block().text()
@@ -970,6 +972,82 @@ class CodeEditor(QPlainTextEdit):
         super().keyPressEvent(e)
         self._after_key(e.text())
 
+    def _in_text(self):
+        """True when the cursor is inside a string, a character or a comment."""
+        before = self._line_before_cursor()
+        before = re.sub(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'", "", before)
+        before = re.sub(r"/\*.*?\*/", "", before)
+        if "//" in before or "/*" in before or '"' in before or "'" in before:
+            return True
+        head = self.toPlainText()[:self.textCursor().block().position()]
+        return head.rfind("/*") > head.rfind("*/")
+
+    def _pair_key(self, key, t):
+        """( [ { bring their closer and the cursor stays in between; typing a closer that
+        is there already only steps over it; Backspace removes an empty pair."""
+        c = self.textCursor()
+        nxt = self.document().characterAt(c.position())
+        if key == Qt.Key_Backspace:
+            if c.hasSelection() or c.position() == 0:
+                return False
+            prev = self.document().characterAt(c.position() - 1)
+            if self.PAIRS.get(prev) != nxt or self._in_text():
+                return False
+            c.beginEditBlock()
+            c.deleteChar()
+            c.deletePreviousChar()
+            c.endEditBlock()
+            self.setTextCursor(c)
+            self._after_key("", deleted=True)
+            return True
+        if t in self.PAIRS:
+            if self._in_text():
+                return False
+            if c.hasSelection():                        # put the pair around it
+                text = c.selectedText()
+                start = c.selectionStart()
+                c.insertText(t + text + self.PAIRS[t])
+                c.setPosition(start + 1)
+                c.setPosition(start + 1 + len(text), QTextCursor.KeepAnchor)
+                self.setTextCursor(c)
+                return True
+            if nxt not in ("", "\u2029", " ", "\t", ")", "]", "}", ";", ",", ":"):
+                return False                            # in front of a word: only the opener
+            c.insertText(t + self.PAIRS[t])
+            c.movePosition(QTextCursor.Left)
+            self.setTextCursor(c)
+            self._after_key(t)
+            return True
+        if t in self.CLOSERS and nxt == t and not c.hasSelection() and not self._in_text():
+            opener = self.CLOSERS[t]
+            if t == "}":
+                missing = self._unclosed_brace()
+            else:
+                line = self._code_part(c.block().text())
+                missing = line.count(opener) > line.count(t)
+            if missing:
+                return False
+            c.movePosition(QTextCursor.Right)
+            self.setTextCursor(c)
+            self._after_key(t)
+            return True
+        if t == "}" and not c.hasSelection() and not c.block().text().strip() \
+                and not self._unclosed_brace():
+            # the automatic } is below the empty line: go to it, drop the empty line
+            nb = c.block().next()
+            while nb.isValid() and not nb.text().strip():
+                nb = nb.next()
+            if nb.isValid() and nb.text().lstrip().startswith("}"):
+                c.beginEditBlock()
+                c.setPosition(c.block().position())
+                c.setPosition(nb.position(), QTextCursor.KeepAnchor)
+                c.removeSelectedText()
+                c.setPosition(c.block().position() + self._lead(c.block().text()) + 1)
+                c.endEditBlock()
+                self.setTextCursor(c)
+                return True
+        return False
+
     def _open_brace_before(self, pos):
         text = self.toPlainText()
         depth = 0
@@ -990,6 +1068,10 @@ class CodeEditor(QPlainTextEdit):
         block_text = c.block().text()
         before = block_text[:c.positionInBlock()]
         after = block_text[c.positionInBlock():]
+        if not c.hasSelection() and after.strip() == ")" and \
+                self._brace_block(block_text.rstrip(), c.block()) is not None:
+            c.movePosition(QTextCursor.EndOfBlock)
+            before, after = block_text, ""
         cols = self._indent_cols(block_text) if block_text.strip() else \
             self._indent_cols(before)
         stripped = before.rstrip()
@@ -1028,6 +1110,12 @@ class CodeEditor(QPlainTextEdit):
                 c.setPosition(keep)
             elif after.lstrip().startswith("}"):
                 keep = c.position()
+                if stripped.endswith("{") and after.strip() == "}" and (
+                        re.search(r"=\s*\{$", stripped) or
+                        self._is_type_body(self._code_part(stripped)[:-1])):
+                    c.movePosition(QTextCursor.EndOfBlock)
+                    c.insertText(";")
+                    c.setPosition(keep)
                 c.insertText("\n" + self.indent_text(cols))
                 c.setPosition(keep)
                 # remove the blanks that were before the }

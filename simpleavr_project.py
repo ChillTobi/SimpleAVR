@@ -903,9 +903,16 @@ class Project:
         ig = self._item_group("Compile")
         item = ET.SubElement(ig, NS + "Compile", {"Include": rel})
         ET.SubElement(item, NS + "SubType").text = "compile"
-        folder = os.path.dirname(rel)
-        if folder and folder not in self.folders:
-            ET.SubElement(self._item_group("Folder"), NS + "Folder", {"Include": folder})
+        folder = os.path.dirname(rel.replace("\\", "/"))
+        have = {f.replace("\\", "/").lower() for f in self.folders}
+        levels = []
+        while folder and not folder.startswith(".."):
+            levels.append(folder)
+            folder = os.path.dirname(folder)
+        for f in reversed(levels):
+            if f.lower() not in have:
+                ET.SubElement(self._item_group("Folder"), NS + "Folder",
+                              {"Include": f.replace("/", "\\")})
         self.modified = True
         self._read()
         return True

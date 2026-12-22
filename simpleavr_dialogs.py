@@ -1086,3 +1086,113 @@ class ArduinoProgDialog(QDialog):
     def accept(self):
         self._save()
         super().accept()
+
+
+# ── new source / header file ─────────────────────────────────────────────
+class NewFileDialog(QDialog):
+    """Name and folder of a new file in the project, or of a .c / .h module (two files)."""
+
+    def __init__(self, project_dir, folders, start, asm=False, parent=None):
+        super().__init__(parent)
+        self.project_dir = os.path.normpath(project_dir)
+        self.src_ext = ".S" if asm else ".c"
+        self.setWindowTitle("Add new file")
+        form = QFormLayout(self)
+        self.name = QLineEdit()
+        form.addRow("File name", self.name)
+        self.folder = QComboBox()
+        self.folder.setEditable(True)
+        self.folder.addItem("")
+        for f in sorted(folders, key=str.lower):
+            self.folder.addItem(f.replace("\\", "/"))
+        try:
+            rel = os.path.relpath(start or self.project_dir, self.project_dir)
+        except ValueError:
+            rel = "."
+        self.folder.setEditText("" if rel in (".", "") or rel.startswith("..")
+                                else rel.replace("\\", "/"))
+        self.folder.lineEdit().setPlaceholderText("project folder; type a new subfolder "
+                                                  "like drivers/uart")
+        row = QHBoxLayout()
+        row.addWidget(self.folder, 1)
+        row.addWidget(fixed_button("Browse", self._browse))
+        form.addRow("Location", row)
+        self.module = QCheckBox(f"Create {self.src_ext}/.h module (two files)")
+        form.addRow("", self.module)
+        self.preview = QLabel()
+        self.preview.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        form.addRow("Creates", self.preview)
+        self.ok = fixed_button("Create", self.accept)
+        self.ok.setDefault(True)
+        form.addRow(button_row(self.ok, fixed_button("Cancel", self.reject)))
+        self.name.textChanged.connect(self._update)
+        self.folder.editTextChanged.connect(self._update)
+        self.module.toggled.connect(self._toggled)
+        self.setMinimumWidth(self.fontMetrics().horizontalAdvance("x") * 70)
+        self._toggled(False)
+        self.name.setFocus()
+
+    def showEvent(self, e):
+        # two lines from the start (a module makes two files): the dialog does not have to
+        # grow after it opened, which Windows answers with a setGeometry warning
+        self.preview.ensurePolished()
+        self.preview.setFixedHeight(2 * self.preview.fontMetrics().lineSpacing() + 4)
+        super().showEvent(e)
+
+    def _toggled(self, on):
+        self.name.setPlaceholderText("module name without extension, like uart" if on else
+                                     f"like uart{self.src_ext} or uart.h")
+        self._update()
+
+    def _browse(self):
+        start = os.path.join(self.project_dir, self.folder.currentText().strip())
+        while not os.path.isdir(start):
+            start = os.path.dirname(start)
+        d = QFileDialog.getExistingDirectory(self, "Location", start)
+        if not d:
+            return
+        try:
+            rel = os.path.relpath(os.path.normpath(d), self.project_dir)
+        except ValueError:
+            rel = ".."
+        if rel.startswith(".."):
+            QMessageBox.warning(self, "Add new file", "New files go into the project folder.")
+            return
+        self.folder.setEditText("" if rel == "." else rel.replace("\\", "/"))
+
+    def paths(self):
+        """The files to create (absolute), or raise ValueError with the reason."""
+        name = self.name.text().strip()
+        if not name:
+            raise ValueError("Enter a file name.")
+        if any(c in name for c in '\\/:*?"<>|') or name in (".", ".."):
+            raise ValueError("The file name must not contain \\ / : * ? \" < > | "
+                             "\n(put subfolders into Location).")
+        sub = self.folder.currentText().strip().replace("\\", "/").strip("/")
+        if os.path.isabs(sub) or ":" in sub or any(c in sub for c in '*?"<>|') or \
+                ".." in sub.split("/"):
+            raise ValueError("Location is a folder inside the project.")
+        where = os.path.normpath(os.path.join(self.project_dir, sub))
+        stem, ext = os.path.splitext(name)
+        if self.module.isChecked():
+            if ext.lower() in (".c", ".h", ".s", ".cpp", ".hpp"):
+                name = stem                                 # the extensions are added
+            if not name:
+                raise ValueError("Enter a module name.")
+            return [os.path.join(where, name + self.src_ext), os.path.join(where, name + ".h")]
+        if not ext:
+            name += self.src_ext
+        return [os.path.join(where, name)]
+
+    def _update(self, *_):
+        try:
+            text = []
+            for p in self.paths():
+                rel = os.path.relpath(p, self.project_dir).replace("\\", "/")
+                text.append(rel + ("  (exists: added, not overwritten)"
+                                   if os.path.exists(p) else ""))
+            self.preview.setText("\n".join(text))
+            self.ok.setEnabled(True)
+        except ValueError as e:
+            self.preview.setText(str(e))
+            self.ok.setEnabled(False)

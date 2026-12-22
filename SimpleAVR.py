@@ -1004,29 +1004,19 @@ class MainWindow(QMainWindow):
         self.a_panels.setCheckable(True)
         self.a_about = A("About", self.about, None, "about")
 
-        self.prog_combo = QComboBox()       # how Program / Fuses / Device info reach the chip
-        self.prog_combo.setToolTip("Program with: the Arduino bootloader on a serial port or "
-                                   "a programmer (atprogram)")
+        self.prog_combo = QComboBox()       # the tool for Program, Fuses, Device info, Debug
+        self.prog_combo.setToolTip("Tool: it programs the chip and debugs it. The simulator "
+                                   "needs none; a bootloader programs only.")
         self.prog_combo.activated.connect(lambda _: self._prog_combo_changed())
         self.cfg_combo = QComboBox()
         self.cfg_combo.setToolTip("Configuration")
         self.cfg_combo.currentTextChanged.connect(self._cfg_changed)
-        self.target_combo = QComboBox()
-        self.target_combo.addItem("Simulator", "sim")
-        self.target_combo.addItem("GDB server", "remote")
-        self.target_combo.addItem("AVR Dragon (debugWIRE)", "dragon")
-        self.target_combo.addItem("OpenOCD (SAM: Atmel-ICE, EDBG)", "openocd")
-        self.target_combo.addItem("FtdiDebugger (SAM, OpenOCD)", "ftdiocd")
         self.scope_win = None               # the scope window, made when first opened
         self.scope_w = None                 # its panel
         self.codegen_win = None             # the code generator's window
-        self.target_combo.setToolTip("Debug target")
-        self.target_combo.setCurrentIndex(max(0, self.target_combo.findData(
-            self.s.get("target", "sim"))))
         self.dragon_link = None             # tests: () -> dragon.SimDragonLink
         self.openocd = None                 # QProcess of OpenOCD (SAM debugging)
         self.job = None                     # a Python job (bootloader) is running
-        self.target_combo.currentIndexChanged.connect(self._target_changed)
 
         def menu(title, items):
             m = self.menuBar().addMenu(title)
@@ -1100,7 +1090,6 @@ class MainWindow(QMainWindow):
         tb.addAction(self.a_codegen)
         tb.addSeparator()
         tb.addWidget(self.cfg_combo)
-        tb.addWidget(self.target_combo)
         for a in (self.a_debug, self.a_pause, self.a_stop, self.a_restart):
             tb.addAction(a)
         tb.addSeparator()
@@ -1170,7 +1159,6 @@ class MainWindow(QMainWindow):
             a.setEnabled(stopped)
         self.a_cursor.setEnabled(has and not busy and (sess is None or stopped))
         self.cfg_combo.setEnabled(not busy and sess is None)
-        self.target_combo.setEnabled(sess is None)
         if sess is None:
             st = "Building" if busy else ""
         else:
@@ -1712,9 +1700,46 @@ class MainWindow(QMainWindow):
         self._update_target_info()
         self._start_lang()
 
-    def _target_changed(self, _):
-        self.s["target"] = self.target_combo.currentData()
-        self._update_target_info()
+    def _debug_target(self):
+        """(target, reason): what Debug uses, from the tool - 'sim', 'remote' (GDB server),
+        'dragon', 'openocd' or 'ftdiocd'; target is '' with the reason when the tool cannot
+        debug this device."""
+        if self.project is None:
+            return "sim", ""
+        kind = self._prog_kind()
+        arm = self.project.arm
+        if kind == "gdb":
+            return "remote", ""
+        if kind == "sim" or (kind in ("", "tool") and not self._tool_name()):
+            if arm:
+                return "", ("SAM devices have no simulator. Debug on the board: choose a "
+                            "tool in the toolbar (Atmel-ICE, an Xplained board's EDBG, the "
+                            "FtdiDebugger) or a GDB server.")
+            return "sim", ""
+        if kind == "ftdidbg":
+            if arm:
+                return "ftdiocd", ""
+            return "", ("The FtdiDebugger cannot debug AVRs: its hardware has no debugWIRE "
+                        "path, and the debug protocols of UPDI and the megaAVR JTAG are not "
+                        "published. It programs them (ISP, TPI, UPDI). Debug in the "
+                        "simulator (choose 'Simulator' as the tool) or with the AVR Dragon "
+                        "(debugWIRE).")
+        if kind in ("bootloader", "arduinoprog"):
+            return "", ("A bootloader and the Arduino programmer only program the chip. "
+                        "Choose 'Simulator' in the toolbar to debug without hardware, or "
+                        "the AVR Dragon (debugWIRE).")
+        tool = self._tool_name()                        # an atprogram tool
+        if arm:
+            return "openocd", ""
+        if tool == "avrdragon":
+            return "dragon", ""
+        return "", (f"SimpleAVR debugs AVRs on the AVR Dragon (debugWIRE) or in the "
+                    f"simulator; it has no debugger for the {devices.TOOLS.get(tool, (tool,))[0]}"
+                    ". Choose the Dragon or 'Simulator' as the tool.")
+
+    def _tool_name(self):
+        """The atprogram tool of the project ('' when none is chosen)."""
+        return (self.s.get("programmer") or self.project.tool_name()) if self.project else ""
 
     def _update_target_info(self):
         if self.project is None:
@@ -1725,7 +1750,7 @@ class MainWindow(QMainWindow):
                                  f"{self.project.f_cpu(self.cfg()) / 1e6:g} MHz  ")
         self.target_info.setToolTip(self.toolchain())
         self.compiler_label.setText(f"  {self.compiler_text()}  ")
-        self.dock_sim.setEnabled(self.target_combo.currentData() == "sim")
+        self.dock_sim.setEnabled(self._debug_target()[0] == "sim")
 
     def _show_size(self):
         if self.project is None:
@@ -1832,34 +1857,50 @@ class MainWindow(QMainWindow):
     def add_new_file(self, folder=None):
         if self.project is None:
             return
-        folder = folder if isinstance(folder, str) and folder else self.project.dir
-        kinds = ["C source (*.c)", "Header (*.h)", "Assembler (*.S)"]
-        if self.project.lang == "asm":
-            kinds = [kinds[2], kinds[1], kinds[0]]
-        path, _ = QFileDialog.getSaveFileName(self, "Add new file", folder,
-                                              ";;".join(kinds + ["All files (*)"]))
-        if not path:
+        pdir = self.project.dir
+        start = folder if isinstance(folder, str) and folder else pdir
+        folders = {f for f in self.project.folders if f and not f.startswith("..")}
+        folders |= {os.path.relpath(os.path.dirname(f), pdir) for f in self.project.files
+                    if os.path.normcase(os.path.dirname(f)).startswith(
+                        os.path.normcase(pdir) + os.sep)}
+        dlg = dialogs.NewFileDialog(pdir, folders, start, self.project.lang == "asm", self)
+        if dlg.exec_() != QDialog.Accepted:
             return
-        path = os.path.normpath(path)
-        if not os.path.normcase(path).startswith(os.path.normcase(self.project.dir) + os.sep):
-            QMessageBox.warning(self, APP_NAME, "New files go into the project folder.")
-            return
-        if not os.path.exists(path):
-            name = os.path.basename(path)
-            ext = os.path.splitext(name)[1]
-            guard = re.sub(r"\W", "_", name.upper()) + "_"
-            text = self.NEW_H.format(name=name, guard=guard) if ext in proj.HEADER_EXT \
-                else self.NEW_C.format(name=name) if ext in (".c", ".cpp") else \
-                self.NEW_S.format(name=name) if ext in (".S", ".s") else ""
+        paths = dlg.paths()
+        module = len(paths) == 2
+        for path in paths:
+            if os.path.exists(path):
+                continue
             try:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w", encoding="utf-8", newline="\r\n") as f:
-                    f.write(text)
+                    f.write(self._new_file_text(path, paths[1] if module else ""))
             except OSError as e:
                 QMessageBox.warning(self, APP_NAME, str(e))
                 return
-        self._add_to_project([path])
-        self.open_file(path)
+        self._add_to_project(paths)
+        self.open_file(paths[0])
+
+    def _new_file_text(self, path, header=""):
+        """The start of a new file; a module's source file includes its header."""
+        name = os.path.basename(path)
+        ext = os.path.splitext(name)[1]
+        if ext in proj.HEADER_EXT:
+            return self.NEW_H.format(name=name,
+                                     guard=re.sub(r"\W", "_", name.upper()) + "_")
+        if ext in (".c", ".cpp", ".cc"):
+            text = self.NEW_C.format(name=name)
+        elif ext in (".S", ".s"):
+            text = self.NEW_S.format(name=name)
+        else:
+            return ""
+        if self.project.arm:
+            text = text.replace("<avr/io.h>", "<sam.h>")
+        if header:
+            inc = "<sam.h>" if self.project.arm else "<avr/io.h>"
+            text = text.replace(f"#include {inc}\n",
+                                f"#include {inc}\n#include \"{os.path.basename(header)}\"\n")
+        return text
 
     def add_existing_file(self, folder=None):
         if self.project is None:
@@ -2631,9 +2672,11 @@ class MainWindow(QMainWindow):
         p = self.project
         khz = int(self.s.get("isp_khz") or 0)
         tool_name = self.s.get("programmer") or p.tool_name()
+        if self._prog_kind() in ("sim", "gdb"):
+            tool_name = ""
         if not tool_name:
             QMessageBox.information(self, APP_NAME, "The project names no programmer. Choose "
-                                    "one in 'Program with' on the toolbar (or the Arduino "
+                                    "one as the tool on the toolbar (or the Arduino "
                                     "bootloader).")
             self.prog_combo.showPopup()
             return
@@ -2670,6 +2713,8 @@ class MainWindow(QMainWindow):
             return
         b = self._pstate().get("boot") or {}
         port = b.get("port", "")
+        if not self.project.arm:
+            c.addItem("Simulator (no tool)", "sim")
         c.addItem("Bootloader" + (f" ({port})" if port else " (serial port)"), "boot")
         dev = self.device()
         dev_if = {devices.IFACE.get(i, i) for i in (dev.interfaces if dev else [])}
@@ -2684,15 +2729,17 @@ class MainWindow(QMainWindow):
             ap_port = self.s.get("arduinoprog_port", "")
             c.addItem(f"Arduino programmer ({(ak or 'not for this device').upper()}"
                       + (f", {ap_port}" if ap_port else "") + ")", "arduinoprog")
-        if b.get("kind") == "bootloader":
-            c.setCurrentIndex(0)
-        elif b.get("kind") in ("ftdidbg", "arduinoprog"):
-            c.setCurrentIndex(c.findData(b["kind"]))
+        c.addItem(f"GDB server ({self.s['remote_host']}:{self.s['remote_port']})", "gdb")
+        kind = b.get("kind")
+        if kind == "bootloader":
+            c.setCurrentIndex(c.findData("boot"))
+        elif kind in ("ftdidbg", "arduinoprog", "sim", "gdb"):
+            c.setCurrentIndex(max(0, c.findData(kind)))
         else:
             tool = self.s.get("programmer") or self.project.tool_name()
-            i = c.findData(tool) if tool else -1
+            i = c.findData(tool) if tool else c.findData("sim")
             if i < 0:
-                c.insertItem(0, "Choose a programmer", "")
+                c.insertItem(0, "Choose a tool", "")
                 i = 0
             c.setCurrentIndex(i)
         c.setMinimumContentsLength(min(28, max(len(c.itemText(k)) for k in range(c.count()))))
@@ -2711,6 +2758,19 @@ class MainWindow(QMainWindow):
             if not b.get("port") or not b.get("protocol"):
                 self.project_properties()           # board, port, bootloader, baud
             self._fill_prog_combo()
+            self._update_target_info()
+            self._update_actions()
+            return
+        if key in ("sim", "gdb"):                   # no tool: the simulator / a GDB server
+            b["kind"] = key
+            st["boot"] = b
+            save_settings(self.s)
+            self.statusBar().showMessage("Debug in the simulator; Program needs a tool"
+                                         if key == "sim" else
+                                         "Debug through the GDB server of the settings; "
+                                         "Program needs a tool", 5000)
+            self._fill_prog_combo()
+            self._update_target_info()
             self._update_actions()
             return
         if key in ("ftdidbg", "arduinoprog"):       # SimpleAVR's own code, not atprogram
@@ -2719,9 +2779,9 @@ class MainWindow(QMainWindow):
             save_settings(self.s)
             if key == "arduinoprog" and not self.s.get("arduinoprog_port"):
                 self.arduinoprog_dialog()
-            self.statusBar().showMessage(f"Program with the {self.prog_combo.currentText()}",
-                                         5000)
+            self.statusBar().showMessage(f"Tool: {self.prog_combo.currentText()}", 5000)
             self._fill_prog_combo()
+            self._update_target_info()
             self._update_actions()
             return
         b["kind"] = "tool"
@@ -2741,9 +2801,10 @@ class MainWindow(QMainWindow):
             p.save()
         except OSError as e:
             QMessageBox.warning(self, APP_NAME, f"Cannot save the project: {e}")
-        self.statusBar().showMessage(f"Program with {self.prog_combo.currentText()} "
+        self.statusBar().showMessage(f"Tool: {self.prog_combo.currentText()} "
                                      f"({iface or 'default interface'})", 5000)
         self._fill_prog_combo()
+        self._update_target_info()
         self._update_actions()
 
     def _default_interface(self, tool, current=""):
@@ -3446,7 +3507,10 @@ class MainWindow(QMainWindow):
 
     def _start_session(self, run_to=None):
         cfg = self.cfg()
-        target = self.target_combo.currentData()
+        target, why = self._debug_target()
+        if not target:
+            QMessageBox.information(self, APP_NAME, why)
+            return
         dev = self.device()
         arm = self.project.arm
         if arm:
@@ -3461,24 +3525,6 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, "No arm-none-eabi-gdb was found." if arm else
                                 "No avr-gdb was found (none in the compiler's folder nor in "
                                 "another AVR toolchain).")
-            return
-        if arm and target in ("sim", "dragon"):
-            QMessageBox.information(self, APP_NAME, "SAM devices have no simulator and no "
-                                    "debugWIRE here. Debug on the board: choose 'OpenOCD' "
-                                    "(Atmel-ICE, the EDBG of an Xplained board or the Arduino "
-                                    "Zero's programming port) or 'GDB server' next to the "
-                                    "Debug button.")
-            return
-        if not arm and target == "ftdiocd":
-            QMessageBox.information(self, APP_NAME, "The FtdiDebugger cannot debug AVRs: its "
-                                    "hardware has no debugWIRE path, and the debug protocols "
-                                    "of UPDI and the megaAVR JTAG are not published. It "
-                                    "programs them (ISP, TPI, UPDI). Debug in the simulator "
-                                    "or with the AVR Dragon (debugWIRE).")
-            return
-        if not arm and target == "openocd":
-            QMessageBox.information(self, APP_NAME, "OpenOCD is for SAM devices here. AVR: "
-                                    "the simulator, the AVR Dragon (debugWIRE) or a GDB server.")
             return
         if target in ("openocd", "ftdiocd"):
             why = ocd.check(dev) if dev is not None else "The device is in no installed pack."

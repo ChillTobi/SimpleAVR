@@ -16,13 +16,15 @@ import time
 import uuid
 
 from PyQt5.QtCore import QProcess, QProcessEnvironment, Qt, QTimer
-from PyQt5.QtGui import (QColor, QFont, QIcon, QPainter, QPen, QPixmap, QTextCharFormat,
-                         QTextCursor)
+from PyQt5.QtGui import (QBrush, QColor, QFont, QIcon, QPainter, QPen, QPixmap,
+                         QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument,
+                         QTextDocumentFragment, QTextFrameFormat, QTextTable)
 from PyQt5.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QMenu,
                              QMessageBox,
-                             QPlainTextEdit, QPushButton, QSizePolicy, QVBoxLayout,
-                             QWidget)
+                             QPlainTextEdit, QPushButton, QSizePolicy, QTextEdit,
+                             QVBoxLayout, QWidget)
 
+from simpleavr_editor import color_c
 from simpleavr_ui import button_row, fixed_button, mono_font
 
 # (name in the menu, model ID for --model); "" leaves the CLI's own choice
@@ -126,10 +128,19 @@ def parse_auth(output):
         d.get("email") or ""
 
 
+def activity_of(name, what=""):
+    """What a tool call is doing, for the status line."""
+    verb = {"Read": "Reading", "Edit": "Editing", "Write": "Writing", "Glob": "Searching",
+            "Grep": "Searching"}.get(name, f"Using {name}")
+    what = os.path.basename(str(what)) or str(what)
+    return f"{verb} {what}".strip()
+
+
 def cli_args(model, effort, edit, session=""):
     """Arguments of one non-interactive run; the prompt goes to stdin."""
     tools = "Read,Glob,Grep" + (",Edit,Write" if edit else "")
     args = ["-p", "--output-format", "stream-json", "--verbose",
+            "--include-partial-messages",       # tells when reasoning or writing starts
             "--restricted",                     # only the project folder, no settings files
             "--strict-mcp-config",              # and no MCP servers
             "--tools", tools,
@@ -235,6 +246,66 @@ def request_of(prompt):
     return prompt.split("\n\n", 1)[-1].strip()
 
 
+FENCE_RX = re.compile(r"^[ \t]*```[^\n]*\n(.*?)(?:^[ \t]*```[ \t]*$|\Z)", re.M | re.S)
+CODE_COLOR = "#e8c49a"                  # `inline code`
+CODE_BACK = "#232932"                   # behind a code block
+
+
+def _markdown_part(cur, text, font):
+    """Headings, bold, italic, lists, tables and `inline code` at the cursor."""
+    doc = QTextDocument()
+    doc.setDefaultFont(font)
+    doc.setMarkdown(text, QTextDocument.MarkdownDialectGitHub)
+    for frame in doc.rootFrame().childFrames():
+        if isinstance(frame, QTextTable):
+            f = frame.format()
+            f.setBorder(1)
+            f.setBorderStyle(QTextFrameFormat.BorderStyle_Solid)
+            f.setBorderBrush(QBrush(QColor("#56606d")))
+            f.setCellSpacing(0)
+            f.setCellPadding(4)
+            frame.setFormat(f)
+    spans = []
+    block = doc.begin()
+    while block.isValid():
+        it = block.begin()
+        while not it.atEnd():
+            frag = it.fragment()
+            if frag.charFormat().fontFamily():     # only code has its own
+                spans.append((frag.position(), frag.length()))
+            it += 1
+        block = block.next()
+    code = QTextCharFormat()
+    code.setFontFamily(mono_font().family())
+    code.setFontPointSize(font.pointSizeF() if font.pointSizeF() > 0 else 9)
+    code.setForeground(QColor(CODE_COLOR))
+    mark = QTextCursor(doc)
+    for start, length in spans:
+        mark.setPosition(start)
+        mark.setPosition(start + length, QTextCursor.KeepAnchor)
+        mark.mergeCharFormat(code)
+    cur.insertFragment(QTextDocumentFragment(doc))
+
+
+def insert_markdown(cur, text, font):
+    """A README-style answer; fenced code gets its own box with C colours."""
+    family = mono_font().family()
+    for i, part in enumerate(FENCE_RX.split(text)):
+        if not part.strip():
+            continue
+        cur.movePosition(QTextCursor.End)
+        if cur.position():
+            cur.insertBlock(QTextBlockFormat(), QTextCharFormat())
+        if i % 2:
+            cur.insertHtml(
+                f"<table width='100%' cellpadding='6' cellspacing='0' bgcolor='{CODE_BACK}'>"
+                f"<tr><td style=\"white-space:pre-wrap; font-family:'{family}'\">"
+                f"{color_c(part.rstrip())}</td></tr></table>")
+        else:
+            _markdown_part(cur, part.strip("\n"), font)
+    cur.movePosition(QTextCursor.End)
+
+
 def read_cli_session(path):
     """(lines, suggestions, first request) of a session this panel started, else None."""
     lines, found, title = [], [], ""
@@ -260,7 +331,7 @@ def read_cli_session(path):
                         answer, more = split_suggestions(b.get("text", ""))
                         found = more or found
                         if answer:
-                            lines.append([answer, False])
+                            lines.append([answer, False, True])
                     elif b.get("text", "").startswith(CONTEXT_START):
                         request = request_of(b["text"])
                         title = title or request
@@ -335,11 +406,21 @@ class ClaudePanel(QWidget):
         top.addStretch(1)
         v.addLayout(top)
 
-        self.log = QPlainTextEdit()
+        self.log = QTextEdit()
         self.log.setReadOnly(True)
-        self.log.setFont(mono_font(9))
-        self.log.setMaximumBlockCount(5000)
+        self.log.document().setMaximumBlockCount(5000)
         v.addWidget(self.log, 3)
+
+        # what Claude is doing right now; hidden while idle
+        self.status = QLabel()
+        self.status.setStyleSheet(f"color: {ORANGE}; font-style: italic;")
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.status.hide()
+        v.addWidget(self.status)
+        self.activity, self._since, self._ticks = "", 0.0, 0
+        self.status_timer = QTimer(self)
+        self.status_timer.setInterval(400)
+        self.status_timer.timeout.connect(self._tick)
 
         self.suggest_box = QVBoxLayout()
         self.suggest_box.setSpacing(0)
@@ -458,20 +539,43 @@ class ClaudePanel(QWidget):
         self.b_new.setEnabled(not busy)
         self.b_history.setEnabled(not busy)
 
-    def add(self, text, prompt=False):
-        """A line in the log; the user's prompts are orange and bold."""
+    def add(self, text, prompt=False, answer=False):
+        """A line in the log; the user's prompts are orange and bold, Claude's answers
+        are shown as Markdown."""
         style = QTextCharFormat()
         if prompt:
             style.setForeground(QColor(ORANGE))
             style.setFontWeight(QFont.Bold)
         cur = QTextCursor(self.log.document())
         cur.movePosition(QTextCursor.End)
-        if not self.log.document().isEmpty():
-            cur.insertBlock()
-        cur.insertText(text, style)
+        if answer:
+            insert_markdown(cur, text, self.log.font())
+        else:
+            if not self.log.document().isEmpty():
+                cur.insertBlock(QTextBlockFormat(), QTextCharFormat())
+            cur.insertText(text, style)
         self.log.moveCursor(QTextCursor.End)
         if self.chat is not None:
-            self.chat["lines"] = (self.chat["lines"] + [[text, prompt]])[-MAX_LINES:]
+            self.chat["lines"] = (self.chat["lines"] + [[text, prompt, answer]])[-MAX_LINES:]
+
+    def set_activity(self, text):
+        """The running step under the log with its time; "" hides the line."""
+        if text == self.activity:
+            return
+        self.activity, self._since = text, time.monotonic()
+        if text:
+            self._tick()
+            self.status.show()
+            self.status_timer.start()
+        else:
+            self.status_timer.stop()
+            self.status.hide()
+
+    def _tick(self):
+        self._ticks += 1
+        seconds = int(time.monotonic() - self._since)
+        dots = "." * (self._ticks % 3 + 1)
+        self.status.setText(f"{self.activity} {dots:<3}  {seconds} s")
 
     def show_suggestions(self, texts):
         """Suggested prompts above the input; a click takes one into the input."""
@@ -549,8 +653,11 @@ class ClaudePanel(QWidget):
         self.project_changed()
         self.chat = None                    # not recorded while it is shown again
         self.log.clear()
-        for text, prompt in c.get("lines", []):
-            self.add(text, prompt)
+        for text, prompt, *flag in c.get("lines", []):
+            # chats saved before answers were marked: tell them by their Markdown
+            answer = flag[0] if flag else (not prompt and not text.startswith("  ")
+                                           and ("\n" in text or "**" in text or "`" in text))
+            self.add(text, prompt, answer)
         self.chat = c
         self.session = c.get("session", "")
         self.changes, self.errors = {}, []
@@ -718,6 +825,7 @@ class ClaudePanel(QWidget):
         p.errorOccurred.connect(self._failed)
         self.proc = p
         self._buttons()
+        self.set_activity("Starting Claude")
         p.start(program, args)
         p.write((self._context() + "\n\n" + request + "\n").encode("utf-8"))
         p.closeWriteChannel()
@@ -770,20 +878,36 @@ class ClaudePanel(QWidget):
             self.session = ev["session_id"]
         if kind == "system" and ev.get("subtype") == "init":
             self.add(f"Model: {ev.get('model', '?')}")
+            self.set_activity("Waiting for Claude")
+        elif kind == "stream_event":
+            part = ev.get("event", {})
+            if part.get("type") == "content_block_start":
+                block = part.get("content_block", {})
+                what = block.get("type")
+                if what in ("thinking", "redacted_thinking"):
+                    self.set_activity("Reasoning")
+                elif what == "text":
+                    self.set_activity("Writing the answer")
+                elif what == "tool_use":
+                    self.set_activity(activity_of(block.get("name", "")))
+        elif kind == "user":                    # a tool's result went back to Claude
+            self.set_activity("Waiting for Claude")
         elif kind == "assistant":
             for block in ev.get("message", {}).get("content", []):
                 if block.get("type") == "text":
                     answer, found = split_suggestions(block.get("text", ""))
                     if answer:
-                        self.add(answer)
+                        self.add(answer, answer=True)
                     if found:
                         self.show_suggestions(found)
                 elif block.get("type") == "tool_use":
                     what = block.get("input", {})
                     what = what.get("file_path") or what.get("pattern") or ""
                     self.add(f"  - {block.get('name')} {os.path.basename(what) or what}")
+                    self.set_activity(activity_of(block.get("name", ""), what))
         elif kind == "result":
             self._got_result = True
+            self.set_activity("")
             if ev.get("is_error"):
                 message = str(ev.get("result") or ev.get("subtype"))
                 self.add(f"Error: {message}")
@@ -796,6 +920,7 @@ class ClaudePanel(QWidget):
         if err == QProcess.FailedToStart and self.proc is not None:
             self.add(f"The Claude CLI did not start: {self.proc.errorString()}")
             self.proc = None
+            self.set_activity("")
             self._buttons()
 
     def _finished(self, code, _status):
@@ -810,6 +935,7 @@ class ClaudePanel(QWidget):
             self.add(self._stderr.decode("utf-8", "replace").strip())
         self.proc.deleteLater()
         self.proc = None
+        self.set_activity("")
         self._apply()
         self._remember()
         self._buttons()
@@ -844,13 +970,16 @@ class ClaudePanel(QWidget):
             self.add("Not built: something else is running.")
             return
         self.win.build_hook = self._built
+        self.set_activity("Building")
         self.win.build()
         if self.win.build_hook is not None and not self.win.runner.busy():
             self.win.build_hook = None
+            self.set_activity("")
             self.add("The build did not start (see the Build tab).")
         self.win.out_tabs.setCurrentWidget(self)
 
     def _built(self, ok, output):
+        self.set_activity("")
         self.errors = [] if ok else [ln for ln in output.splitlines() if "error" in ln.lower()]
         self.add("Build succeeded." if ok else
                  "Build failed:\n" + "\n".join(self.errors[:10]) +

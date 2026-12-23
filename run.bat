@@ -2,8 +2,8 @@
 cd /d "%~dp0"
 if exist ".venv\Scripts\python.exe" (
     call .venv\Scripts\activate.bat
-    python SimpleAVR.py %*
+    python src\SimpleAVR.py %*
 ) else (
     echo [info] .venv not found - using the system Python. Create it with: python build.py --venv
-    python SimpleAVR.py %*
+    python src\SimpleAVR.py %*
 )

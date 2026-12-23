@@ -46,11 +46,11 @@ from PyQt5.QtWidgets import (
     QPlainTextEdit, QTextEdit, QTabWidget, QTreeWidgetItem, QHBoxLayout,
     QVBoxLayout, QFormLayout, QGridLayout, QLineEdit, QSpinBox, QCheckBox, QFileDialog,
     QMessageBox, QDialog, QMenu, QAbstractItemView, QGroupBox, QInputDialog, QDockWidget,
-    QScrollArea, QFrame)
+    QScrollArea, QFrame, QToolButton)
 from PyQt5.QtCore import (Qt, QPointF, QRectF, QSize, QTimer, QObject, QEvent, QProcess,
-                          QLocale, QFileSystemWatcher, pyqtSignal)
+                          QLocale, QFileSystemWatcher, pyqtSignal, QPoint)
 from PyQt5.QtGui import (QPainter, QPen, QColor, QTextCharFormat, QTextCursor, QTextFormat,
-                         QKeySequence)
+                         QKeySequence, QIcon, QPixmap)
 
 import simpleavr_project as proj
 import simpleavr_devices as devices
@@ -626,6 +626,19 @@ def _msg_text(line):
     return line.strip()[m.end():].strip() if m else line.strip()
 
 
+def _more_icon():
+    """A light double arrow for a toolbar that is too long for the window."""
+    pm = QPixmap(48, 48)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor("#e6e6e6"), 5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    for x in (10, 26):
+        p.drawPolyline(QPoint(x, 12), QPoint(x + 12, 24), QPoint(x, 36))
+    p.end()
+    return QIcon(pm)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, settings, project_path=None):
         super().__init__()
@@ -1064,7 +1077,7 @@ class MainWindow(QMainWindow):
         self._edit_act(m, "Parameter info", "signature_help", "Ctrl+Shift+Space")
         for a in (None, self.a_find, self.a_replace, self.a_find_files, self.a_goto_line):
             m.addSeparator() if a is None else m.addAction(a)
-        m = self.menuBar().addMenu("View")
+        m = self.view_menu = self.menuBar().addMenu("View")
         for d in self.panel_docks:
             m.addAction(d.toggleViewAction())
         m.addSeparator()
@@ -1086,44 +1099,68 @@ class MainWindow(QMainWindow):
         menu("Tools", [self.a_codegen, None, self.a_terminal, self.a_scope])
         menu("Help", [self.a_about])
 
-        tb = QToolBar("Main")
-        tb.setObjectName("toolbar_main")
-        tb.setIconSize(QSize(24, 24))
-        tb.setMovable(False)
-        tb.setStyleSheet("QToolBar#toolbar_main { padding: 3px 4px 7px 4px; "
-                         "border-bottom: 1px solid #2c323b; }")
-        self.addToolBar(tb)
-        for a in (self.a_new, self.a_open, self.a_save, self.a_save_all):
-            tb.addAction(a)
-        tb.addSeparator()
-        tb.addAction(self.a_undo)
-        tb.addAction(self.a_redo)
-        tb.addSeparator()
-        for a in (self.a_build, self.a_rebuild, self.a_clean):
-            tb.addAction(a)
-        tb.addSeparator()
-        tb.addWidget(self.prog_combo)
-        for a in (self.a_program, self.a_erase, self.a_fuses, self.a_read_eeprom, self.a_info):
-            tb.addAction(a)
-        tb.addAction(self.a_terminal)
-        tb.addAction(self.a_scope)
-        tb.addAction(self.a_codegen)
-        tb.addSeparator()
-        tb.addWidget(self.cfg_combo)
-        for a in (self.a_debug, self.a_pause, self.a_stop, self.a_restart):
-            tb.addAction(a)
-        tb.addSeparator()
-        for a in (self.a_over, self.a_into, self.a_out, self.a_instr, self.a_cursor):
-            tb.addAction(a)
-        tb.addSeparator()
-        tb.addAction(self.a_toggle_bp)
-        tb.addAction(self.a_clear_bps)
-        tb.addSeparator()
-        tb.addAction(self.a_find)
-        tb.addAction(self.a_panels)
-        tb.addSeparator()                       # the AI command line tools
-        for a in self.ai_actions:
-            tb.addAction(a)
+        self._build_toolbars()
+
+    def _build_toolbars(self):
+        """One bar per group: each can be dragged by its handle to another place, row or
+        side of the window, or out of it.  saveState() keeps the places with the panels'."""
+        step = (self.a_over, self.a_into, self.a_out, self.a_instr, self.a_cursor)
+        groups = (
+            ("file", "File", (self.a_new, self.a_open, self.a_save, self.a_save_all)),
+            ("edit", "Undo and redo", (self.a_undo, self.a_redo)),
+            ("build", "Build", (self.a_build, self.a_rebuild, self.a_clean)),
+            ("tool", "Tool", (self.prog_combo, self.a_program, self.a_erase, self.a_fuses,
+                              self.a_read_eeprom, self.a_info, self.a_terminal,
+                              self.a_scope, self.a_codegen)),
+            ("debug", "Debug", (self.cfg_combo, self.a_debug, self.a_pause, self.a_stop,
+                                self.a_restart)),
+            ("step", "Stepping", step),
+            ("breakpoints", "Breakpoints", (self.a_toggle_bp, self.a_clear_bps)),
+            ("view", "Find and panels", (self.a_find, self.a_panels)),
+            ("ai", "AI", tuple(self.ai_actions)),       # the AI command line tools
+        )
+        grip = max(10, self.fontMetrics().height() // 2)     # easy to catch at any DPI
+        self.toolbars = []
+        for key, title, items in groups:
+            tb = QToolBar(title)
+            tb.setObjectName("toolbar_" + key)
+            tb.setIconSize(QSize(24, 24))
+            tb.setStyleSheet(
+                "QToolBar { padding: 3px 4px 5px 2px; border-bottom: 1px solid #2c323b; }"
+                f"QToolBar::handle:horizontal {{ width: {grip}px; margin: 4px 2px; "
+                "background: #343b46; border-radius: 3px; }"
+                f"QToolBar::handle:vertical {{ height: {grip}px; margin: 2px 4px; "
+                "background: #343b46; border-radius: 3px; }"
+                "QToolBar::handle:hover { background: #56606d; }")
+            for item in items:
+                if isinstance(item, QComboBox):
+                    tb.addWidget(item)
+                    # a list box does not fit into an upright bar
+                    tb.setAllowedAreas(Qt.TopToolBarArea | Qt.BottomToolBarArea)
+                else:
+                    tb.addAction(item)
+            # the button for what does not fit: its own arrow is dark on dark
+            more = tb.findChild(QToolButton, "qt_toolbar_ext_button")
+            if more is not None:
+                more.setIcon(_more_icon())
+                more.setToolTip("More buttons")
+            self.addToolBar(tb)
+            self.toolbars.append(tb)
+
+        self.view_menu.addSeparator()
+        m = self.view_menu.addMenu("Toolbars")
+        for tb in self.toolbars:
+            m.addAction(tb.toggleViewAction())
+        m.addSeparator()
+        m.addAction("Reset toolbars", self.reset_toolbars)
+
+    def reset_toolbars(self):
+        """All bars back into the top row, in their first order; the panels stay."""
+        for tb in self.toolbars:
+            self.removeToolBar(tb)
+        for tb in self.toolbars:
+            self.addToolBar(Qt.TopToolBarArea, tb)
+            tb.show()
 
     def _fill_recent(self):
         self.recent_menu.clear()

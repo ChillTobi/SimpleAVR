@@ -26,7 +26,7 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLa
                              QVBoxLayout, QWidget)
 
 from simpleavr_editor import color_c
-from simpleavr_ui import button_row, fixed_button, mono_font
+from simpleavr_ui import APP_DIR, button_row, fixed_button, mono_font
 
 # (name in the menu, model ID for --model); "" leaves the CLI's own choice
 MODELS = (("Default", ""), ("Fable 5.2", "claude-fable-5-2"),
@@ -46,8 +46,7 @@ SKIP_DIRS = {".git", ".vs", "__pycache__", "debug", "release"}
 MAX_FILE = 1024 * 1024
 MAX_FILES = 3000
 NEW_SOURCES = (".c", ".h", ".s", ".cpp", ".hpp", ".cc", ".inc")
-HISTORY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "simpleavr_claude_history.json")
+HISTORY_PATH = os.path.join(APP_DIR, "simpleavr_claude_history.json")
 MAX_CHATS = 30                          # per project
 MAX_LINES = 1000                        # per chat
 

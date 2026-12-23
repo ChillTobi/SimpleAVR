@@ -31,7 +31,7 @@ import types
 import simpleavr_boot as bootmod
 import simpleavr_ftdidbg as fdbg
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # above src/
 FIRMWARE_DIR = os.path.join(HERE, "firmware", "arduinoprog")
 MAGIC = b"SAVRPROG"
 VERSION = 1

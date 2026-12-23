@@ -30,7 +30,7 @@ def simplelog():
     """The SimpleLog module (its ScopeView), or None (see SL_ERROR)."""
     global _SL, _SL_ERROR
     if _SL is None and not _SL_ERROR:
-        here = os.path.dirname(os.path.abspath(__file__))
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # above src/
         for d in (os.path.join(here, "..", "SimpleLog"), os.path.join(here, "SimpleLog")):
             d = os.path.normpath(d)
             if os.path.isfile(os.path.join(d, "SimpleLog.py")) and d not in sys.path:

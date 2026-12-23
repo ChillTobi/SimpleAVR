@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 VENV = ROOT / ".venv"
 ICONS = ROOT / "icons"
-ENTRY = ROOT / "SimpleAVR.py"
+ENTRY = ROOT / "src" / "SimpleAVR.py"
 
 # pip requirement -> (import name, what it is used for)
 PACKAGES = {
@@ -134,40 +134,65 @@ def build_exe(os_name):
 
 
 def create_shortcut_windows():
-    ps1 = ROOT / "_make_shortcut.ps1"
+    """SimpleAVR on the Desktop and in the Start menu."""
     exe = ROOT / "dist" / "SimpleAVR.exe"
+    pythonw = VENV / "Scripts" / "pythonw.exe"
     if exe.exists():
         target, args = exe, ""
-    else:                                   # no executable yet: start run.bat
+    elif pythonw.exists():                  # no console window behind the program
+        target, args = pythonw, f'"{ENTRY}"'
+    else:
         target, args = ROOT / "run.bat", ""
+
+    def q(text):                            # a PowerShell string without $ expansion
+        return "'" + str(text).replace("'", "''") + "'"
+    ps1 = ROOT / "_make_shortcut.ps1"
     ps1.write_text(
-        f'$ws = New-Object -ComObject WScript.Shell\n'
-        f'$s = $ws.CreateShortcut("{ROOT / "SimpleAVR.lnk"}")\n'
-        f'$s.TargetPath = "{target}"\n'
-        f'$s.Arguments = "{args}"\n'
-        f'$s.IconLocation = "{ICONS / "simpleavr.ico"}"\n'
-        f'$s.WorkingDirectory = "{ROOT}"\n'
-        f'$s.Save()\n')
-    run("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps1))
-    ps1.unlink()
-    print(f"[shortcut] Created: {ROOT / 'SimpleAVR.lnk'}")
+        "$ErrorActionPreference = 'Stop'\n"
+        "$ws = New-Object -ComObject WScript.Shell\n"
+        "foreach ($folder in 'Desktop', 'Programs') {\n"
+        "  $link = Join-Path $ws.SpecialFolders.Item($folder) 'SimpleAVR.lnk'\n"
+        "  $s = $ws.CreateShortcut($link)\n"
+        f"  $s.TargetPath = {q(target)}\n"
+        f"  $s.Arguments = {q(args)}\n"
+        f"  $s.IconLocation = {q(ICONS / 'simpleavr.ico')}\n"
+        f"  $s.WorkingDirectory = {q(ROOT)}\n"
+        "  $s.Save()\n"
+        '  Write-Output "[shortcut] Created: $link"\n'
+        "}\n", encoding="utf-8-sig")       # PowerShell 5 needs the BOM for umlauts
+    try:
+        run("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps1))
+    finally:
+        ps1.unlink()
 
 
 def create_shortcut_linux():
-    desktop = Path(os.path.expanduser("~/Desktop/SimpleAVR.desktop"))
-    desktop.write_text(
-        "[Desktop Entry]\nName=SimpleAVR\n"
-        f"Exec=bash {ROOT / 'run.sh'}\nIcon={ICONS / 'simpleavr.png'}\n"
+    """SimpleAVR in the application menu and, if there is one, on the Desktop."""
+    entry = (
+        "[Desktop Entry]\nName=SimpleAVR\nComment=IDE for AVR microcontrollers\n"
+        f'Exec=bash "{ROOT / "run.sh"}" %f\nIcon={ICONS / "simpleavr.png"}\n'
         "Terminal=false\nType=Application\nCategories=Development;Electronics;\n")
-    desktop.chmod(0o755)
-    print(f"[shortcut] Created: {desktop}")
+    folders = [Path(os.path.expanduser("~/.local/share/applications"))]
+    try:
+        desktop = Path(subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True,
+                                      text=True, check=True).stdout.strip())
+    except (OSError, subprocess.CalledProcessError):
+        desktop = Path(os.path.expanduser("~/Desktop"))
+    if desktop.is_dir() and desktop != Path.home():
+        folders.append(desktop)
+    for folder in folders:
+        folder.mkdir(parents=True, exist_ok=True)
+        link = folder / "SimpleAVR.desktop"
+        link.write_text(entry)
+        link.chmod(0o755)
+        print(f"[shortcut] Created: {link}")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Build SimpleAVR")
     parser.add_argument("--venv", action="store_true", help="Create .venv and install deps")
     parser.add_argument("--exe", action="store_true", help="Build executable with PyInstaller")
-    parser.add_argument("--shortcut", action="store_true", help="Create desktop shortcut")
+    parser.add_argument("--shortcut", action="store_true", help="Create desktop and menu shortcuts")
     parser.add_argument("--platform", dest="os_name", choices=["windows", "linux"])
     args = parser.parse_args()
     os_name = detect_platform(args.os_name)

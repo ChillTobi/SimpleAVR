@@ -21,7 +21,8 @@ if getattr(sys, "frozen", False):
     APP_DIR = os.path.dirname(sys.executable)
     RES_DIR = getattr(sys, "_MEIPASS", APP_DIR)
 else:
-    APP_DIR = RES_DIR = os.path.dirname(os.path.abspath(__file__))
+    # the program is in src/; its data (icons, packs, settings) one folder up
+    APP_DIR = RES_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ICON_DIR = os.path.join(RES_DIR, "icons")
 
 COLOR_ERROR = "#ff6b6b"
